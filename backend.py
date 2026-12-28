@@ -72,6 +72,30 @@ def emit(value):
     print(json.dumps(value, ensure_ascii=False), flush=True)
 
 
+def combine_models(models, names):
+    if not models:
+        raise ValueError('No calendar data')
+    first = next(iter(models.values()))
+    result = dict(first, events=[], weeks=[[] for _ in first['weeks']])
+    for calendar_id, model in models.items():
+        if model['days'] != first['days']:
+            raise ValueError('Calendar periods do not match')
+        def tagged(event):
+            return dict(event, calendar_id=calendar_id, calendar_name=names.get(calendar_id, calendar_id))
+        result['events'].extend(tagged(e) for e in model['events'])
+        for index, placements in enumerate(model['weeks']):
+            result['weeks'][index].extend(dict(p, event=tagged(p['event'])) for p in placements)
+    for placements in result['weeks']:
+        occupied = []
+        for p in placements:
+            mask = sum(1 << day for day in range(p['first'], p['last'] + 1))
+            row = next((i for i, used in enumerate(occupied) if not used & mask), len(occupied))
+            if row == len(occupied): occupied.append(0)
+            occupied[row] |= mask
+            p['row'] = row
+    return result
+
+
 def month_at(day, delta=0):
     serial = day.year * 12 + day.month - 1 + delta
     return date(serial // 12, serial % 12 + 1, 1)
@@ -170,19 +194,40 @@ def main():
                         calendars = connected().call("list_calendars")["calendars"]
                         cache_store.write("timetree", "calendars", {"calendars": calendars})
                         emit(dict(kind="calendars", calendars=calendars))
-                    calendar_id = request.get("calendar_id") or calendars[0]["id"]
-                    if calendar_id not in {c["id"] for c in calendars}:
+                    calendar_ids = request.get('calendar_ids') or [request.get('calendar_id') or calendars[0]['id']]
+                    if not isinstance(calendar_ids, list) or any(not isinstance(c, str) for c in calendar_ids):
+                        raise ValueError('Invalid calendars')
+                    calendar_ids = list(dict.fromkeys(calendar_ids))
+                    names = {c['id']: c['name'] for c in calendars}
+                    if any(c not in names for c in calendar_ids):
                         raise ValueError("Unknown calendar")
-                    saved = cache_store.read("timetree", f"{calendar_id}|{anchor:%Y-%m}")
-                    if saved and not force:
-                        value, updated = saved
-                        emit(dict(kind="view", id=request["id"], **value, updated_at=updated.isoformat(), cached=True))
-                    else:
+                    models, warnings, saved_calendars = {}, {}, set()
+                    for cid in calendar_ids:
+                        saved = cache_store.read('timetree', f'{cid}|{anchor:%Y-%m}')
+                        if saved:
+                            models[cid] = saved[0]['model']; warnings[cid] = saved[0].get('warning', '')
+                            saved_calendars.add(cid)
+                    def publish_combined(cached):
+                        if models:
+                            warning = ' · '.join(w for w in warnings.values() if w)
+                            if any(c not in models and c not in warnings for c in calendar_ids): warning += ' · 일부 캘린더를 불러오는 중입니다.'
+                            emit(dict(kind='view', id=request['id'], model=combine_models({c:models[c] for c in calendar_ids if c in models}, names), warning=warning.strip(' ·'), cached=cached))
+                    publish_combined(True)
+                    for calendar_id in calendar_ids:
+                        if calendar_id in saved_calendars and not force: continue
                         def publish(value, updated):
-                            emit(dict(kind="view", id=request["id"], **value, updated_at=updated.isoformat(), cached=False))
-                        value, updated = sync_months(connected(), calendar_id, anchor, publish)
-                        if value["warning"]:
-                            publish(value,updated)
+                            models[calendar_id] = value['model']; warnings[calendar_id] = value.get('warning', '')
+                            publish_combined(False)
+                        try:
+                            value, updated = sync_months(connected(), calendar_id, anchor, publish)
+                            if value['warning']: publish(value, updated)
+                        except Exception:
+                            warnings[calendar_id] = names[calendar_id] + ' 캘린더 연결을 확인해 주세요.'
+                            if client: client.close()
+                            client = None
+                            publish_combined(False)
+                    if not models:
+                        raise ConnectionError('캘린더 연결을 확인하고 새로고침해 주세요.')
             except Exception as error:
                 message = str(error) if isinstance(error, ConnectionError) else "일정을 처리하지 못했습니다. 새로고침으로 다시 시도해 주세요."
                 emit(dict(kind="error", id=request["id"], message=message))

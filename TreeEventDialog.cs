@@ -20,6 +20,7 @@ sealed class TreeEventDialog : Window {
     internal TreeEventDialog(D info,Func<D,Task<D>> write,bool deleteIntent=false) {
         var form=(D)info["form"]; bool adding=info["event"]==null,recurring=Equals(info["recurring"],true);
         var fields=new StackPanel();
+        if(Text(info,"calendar_name")!="") { var target=Theme.Text(Text(info,"calendar_name"),12); target.Margin=new Thickness(0,0,0,8); target.TextWrapping=TextWrapping.Wrap; fields.Children.Add(target); }
         var title=new TextBox { Text=Text(form,"title"),FontSize=17,MinHeight=38,VerticalContentAlignment=VerticalAlignment.Center,Padding=new Thickness(2,6,2,6),Background=System.Windows.Media.Brushes.White,BorderThickness=new Thickness(0,0,0,1) };
         var titleRow=new DockPanel { Margin=new Thickness(0,0,0,12) }; titleRow.Children.Add(new Label { Content="제목",Target=title,Width=36,Padding=new Thickness(0),Foreground=Theme.Muted,VerticalAlignment=VerticalAlignment.Center }); titleRow.Children.Add(title); fields.Children.Add(titleRow); AutomationProperties.SetName(title,"일정 제목");
         var labels=new ComboBox { Height=34 }; CalendarWindow.StyleCalendarSelector(labels,true);
@@ -107,13 +108,15 @@ sealed class TreeEventDialog : Window {
 
 public partial class CalendarWindow {
     bool calendarEditing;
+    string EventCalendar(D item) { return item==null ? calendarId : S(item,"calendar_id",calendarId); }
     async void EditTree(D item=null,bool deleteIntent=false) {
         if(calendarEditing || connectionBusy || todoPanel.HasPendingWrite) return;
         if(string.IsNullOrEmpty(calendarId)) { status.Text="설정에서 TimeTree 계정과 캘린더를 연결해 주세요."; return; }
-        calendarEditing=true; TreeEventDialog dialog=null; string target=calendarId;
+        calendarEditing=true; TreeEventDialog dialog=null; string target=EventCalendar(item);
         try {
             status.Text="일정 편집 정보를 불러오는 중…";
             var info=await RunTreeRequest(new D { {"action","event-form"},{"calendar_id",target},{"event",item},{"date",selected.ToString("yyyy-MM-dd")},{"anchor",anchor.ToString("yyyy-MM-dd")} });
+            info["calendar_name"]=calendarList.Where(c=>S(c,"id")==target).Select(c=>S(c,"name")).FirstOrDefault() ?? target;
             dialog=new TreeEventDialog(info,request=> { request["calendar_id"]=target; return RunTreeRequest(request); },deleteIntent) { Owner=this };
             if(info.ContainsKey("labels_cached") && !B(info,"labels_cached")) dialog.Loaded+=async delegate {
                 try { var labels=await RunTreeRequest(new D { {"action","event-labels"},{"calendar_id",target} }); if(dialog.IsVisible) dialog.UpdateLabels(labels["labels"]); }

@@ -19,6 +19,56 @@ class CacheTests(unittest.TestCase):
         env=patch.dict(os.environ,{"DAYDESK_CACHE_DIR":self.folder.name,"DAYDESK_DATA_DIR":self.folder.name}); env.start(); self.addCleanup(env.stop)
         settings=patch.object(daydesk,"SETTINGS",Path(self.folder.name)/"settings.json"); settings.start(); self.addCleanup(settings.stop)
 
+    def test_two_calendars_keep_source_colors_and_nonoverlapping_rows(self):
+        import copy
+        event={"uuid":"same-id","title":"일정","start_at":"2026-11-03T01:00:00Z","end_at":"2026-11-03T02:00:00Z","all_day":False,"label_id":1}
+        models={cid:backend.model_for([event],[{"id":1,"color":color}],date(2026,11,3),"month") for cid,color in (("a",0xff0000),("b",0x0000ff))}
+        original=copy.deepcopy(models)
+        combined=backend.combine_models(models,{"a":"첫 캘린더","b":"둘째 캘린더"})
+        self.assertEqual(models,original)
+        self.assertEqual([(e["calendar_id"],e["color"]) for e in combined["events"]],[("a","#ff0000"),("b","#0000ff")])
+        placements=[p for week in combined["weeks"] for p in week]
+        self.assertEqual([p["row"] for p in placements],[0,1])
+        self.assertEqual([p["event"]["calendar_id"] for p in placements],["a","b"])
+        models["b"]["days"]=[]
+        with self.assertRaises(ValueError): backend.combine_models(models,{})
+
+    def test_backend_combines_saved_calendars_without_credentials(self):
+        calendars=[{"id":cid,"name":cid} for cid in ("a","b")]
+        cache_store.write("timetree","calendars",{"calendars":calendars})
+        for cid in ("a","b"):
+            event={"id":"same-id","title":cid,"start_at":"2026-11-03T01:00:00Z","end_at":"2026-11-03T02:00:00Z","all_day":False}
+            cache_store.write("timetree",f"{cid}|2026-11",{"model":backend.model_for([event],[],date(2026,11,3),"month"),"warning":""})
+        request={"id":1,"calendar_ids":["a","b"],"anchor":"2026-11-03","view":"month"}
+        result=subprocess.run([sys.executable,str(Path(backend.__file__))],input=json.dumps(request)+"\n",capture_output=True,text=True,encoding="utf-8",env=os.environ|{"CODEX_HOME":self.folder.name},timeout=10)
+        self.assertEqual(result.returncode,0,result.stderr)
+        rows=[json.loads(line) for line in result.stdout.splitlines()]
+        views=[r for r in rows if r["kind"]=="view"]
+        self.assertEqual(len(views),1)
+        self.assertTrue(views[0]["cached"])
+        self.assertEqual({e["calendar_id"] for e in views[0]["model"]["events"]},{"a","b"})
+        self.assertFalse(any(r["kind"]=="error" for r in rows))
+
+    def test_failed_first_calendar_does_not_prevent_loading_second(self):
+        import io
+        cache_store.write("timetree","calendars",{"calendars":[{"id":cid,"name":cid} for cid in ("a","b")]})
+        class Client:
+            def start(self): pass
+            def close(self): pass
+            def call(self,name,**args):
+                if args.get("calendar_id")=="a": raise RuntimeError("fixture connection failure")
+                return {"labels":[]} if name=="get_calendar_labels" else {"events":[]}
+        request={"id":1,"calendar_ids":["a","b"],"anchor":"2026-11-03","view":"month"}
+        stream=io.TextIOWrapper(io.BytesIO((json.dumps(request)+"\n").encode()),encoding="utf-8")
+        rows=[]
+        with patch.object(backend.sys,"stdin",stream),patch.object(backend,"TimeTree",Client),patch.object(backend,"emit",side_effect=rows.append):
+            backend.main()
+        views=[r for r in rows if r["kind"]=="view"]
+        self.assertEqual(len(views),1)
+        self.assertIn("a 캘린더 연결",views[0]["warning"])
+        self.assertIsNotNone(cache_store.read("timetree","b|2026-11"))
+        self.assertFalse(any(r["kind"]=="error" for r in rows))
+
     def test_encrypted_roundtrip_corrupt_cache_is_miss(self):
         value={"private":"개인 일정", "empty":[],"flag":True}
         cache_store.write("timetree","a",value)

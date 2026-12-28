@@ -54,6 +54,7 @@ public partial class CalendarWindow : Window {
     DateTime? expandedWeekStart;
     const string view = "month";
     string calendarId = "";
+    readonly HashSet<string> calendarIds=new HashSet<string>();
     int generation;
     int syncMinutes=30;
     DateTime nextSync=DateTime.UtcNow.AddMinutes(30);
@@ -209,6 +210,8 @@ public partial class CalendarWindow : Window {
         prefs=AppPaths.Defaults();
         try { foreach(var item in Json.Deserialize<D>(File.ReadAllText(SettingsFile,Encoding.UTF8))) prefs[item.Key]=item.Value; } catch { }
         calendarId=S(prefs,"calendar_id"); Topmost=B(prefs,"pin");
+        foreach(var id in A(prefs,"calendar_ids")) calendarIds.Add(Convert.ToString(id));
+        if(calendarIds.Count==0 && calendarId!="") calendarIds.Add(calendarId);
         pinBack=B(prefs,"pin_back") && !Topmost;
         ShowActivated=!pinBack;
         SourceInitialized+=delegate { System.Windows.Interop.HwndSource.FromHwnd(new System.Windows.Interop.WindowInteropHelper(this).Handle).AddHook(BackWindowMessage); UpdateBackActivation(); };
@@ -252,7 +255,8 @@ public partial class CalendarWindow : Window {
         calendars.MinWidth=100; calendars.MaxWidth=160; calendars.Height=30; calendars.VerticalAlignment=VerticalAlignment.Center; StyleCalendarSelector(calendars);
         calendars.GotKeyboardFocus+=delegate { calendars.BorderBrush=new SolidColorBrush(Green); };
         calendars.LostKeyboardFocus+=delegate { calendars.BorderBrush=Brush("#30FFFFFF"); };
-        calendars.SelectionChanged += delegate { if(!selectingCalendar && calendars.SelectedIndex>=0 && calendars.SelectedIndex<calendarList.Count) { calendarId=S(calendarList[calendars.SelectedIndex],"id"); Refresh(); ScheduleSave(); } };
+        calendars.ToolTip="일정 추가 대상 캘린더 · 함께 보기는 아래 버튼에서 선택";
+        calendars.SelectionChanged += delegate { if(!selectingCalendar && calendars.SelectedIndex>=0 && calendars.SelectedIndex<calendarList.Count) { if(calendarIds.Count<=1) calendarIds.Clear(); calendarId=S(calendarList[calendars.SelectedIndex],"id"); calendarIds.Add(calendarId); Refresh(); ScheduleSave(); } };
         header.Children.Add(calendars);
         header.MouseLeftButtonDown += delegate(object sender,MouseButtonEventArgs e) { if(e.OriginalSource==header || e.OriginalSource==brand) DragMove(); };
         var nav=new Grid { Margin=new Thickness(0,0,0,16) };
@@ -264,6 +268,7 @@ public partial class CalendarWindow : Window {
         var arrows=new StackPanel { Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center };
         arrows.Children.Add(Btn("‹",delegate { Navigate(-1); })); arrows.Children.Add(Btn("›",delegate { Navigate(1); })); arrows.Children.Add(Btn("오늘",delegate { expandedWeekStart=null; selected=anchor=Today(); Refresh(); }));
         Grid.SetColumn(arrows,1); nav.Children.Add(arrows);
+        Button together=null; together=Btn("함께 보기",delegate { ChooseCalendars(together); }); together.ToolTip="표시할 TimeTree 캘린더를 여러 개 선택"; arrows.Children.Add(together);
         var main=mainArea; main.ColumnDefinitions.Add(calendarColumn); main.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(12) }); main.ColumnDefinitions.Add(todoColumn);
         Grid.SetIsSharedSizeScope(main,true);
         Grid.SetRow(main,2); layout.Children.Add(main); main.Children.Add(calendar);
@@ -321,7 +326,7 @@ public partial class CalendarWindow : Window {
     }
     D State() {
         return new D { {"running",true},{"pid",Process.GetCurrentProcess().Id},{"date",selected.ToString("yyyy-MM-dd")},
-            {"view",view},{"transparency",backgroundTransparency},{"pin",Topmost},{"pin_back",pinBack},{"calendar_id",calendarId},
+            {"view",view},{"transparency",backgroundTransparency},{"pin",Topmost},{"pin_back",pinBack},{"calendar_id",calendarId},{"calendar_ids",calendarIds.ToArray()},
             {"loading",loading},{"message",status.Text},{"sync_minutes",syncMinutes},{"todo_width",todoWidth},{"todo_visible",todoVisible} };
     }
     D HandleCommand(D request) {
@@ -440,7 +445,7 @@ public partial class CalendarWindow : Window {
     }
     bool Save() {
         try {
-            prefs["view"]=view; prefs["calendar_id"]=calendarId; prefs["pin"]=Topmost; prefs["pin_back"]=pinBack;
+            prefs["view"]=view; prefs["calendar_id"]=calendarId; prefs["calendar_ids"]=calendarIds.ToArray(); prefs["pin"]=Topmost; prefs["pin_back"]=pinBack;
             prefs["sync_minutes"]=syncMinutes;
             prefs["todo_width"]=todoWidth; prefs["todo_visible"]=todoVisible;
             prefs["background_transparency"]=backgroundTransparency; prefs["last_background_transparency"]=lastTransparency; prefs.Remove("transparency");
@@ -489,11 +494,40 @@ public partial class CalendarWindow : Window {
         if(force) nextSync=DateTime.UtcNow.AddMinutes(Math.Max(1,syncMinutes));
         if(backend==null || backend.HasExited) { pendingForce|=force; StartBackend(); return; }
         if(!backendReady) { pendingForce|=force; return; }
-        try { backend.StandardInput.WriteLine(Json.Serialize(new D { {"id",generation},{"calendar_id",calendarId},{"anchor",anchor.ToString("yyyy-MM-dd")},{"view",view},{"force",force} })); backend.StandardInput.Flush(); }
+        try { backend.StandardInput.WriteLine(Json.Serialize(new D { {"id",generation},{"calendar_id",calendarId},{"calendar_ids",calendarIds.Count==0 ? new[]{calendarId} : calendarIds.OrderBy(x=>x).ToArray()},{"anchor",anchor.ToString("yyyy-MM-dd")},{"view",view},{"force",force} })); backend.StandardInput.Flush(); }
         catch { loading=false; status.Text="연결이 끊겼습니다. 새로고침해 주세요."; }
     }
     void ApplyView(D data) { string payload=Json.Serialize(data); if(payload!=paintedModel) { SetModel(data); paintedModel=payload; } else ShowSelectedTodos(); }
     bool TryCachedView() {
+        if(calendarIds.Count>1) {
+            var combinedEvents=new List<object>(); var combinedWeeks=new List<List<object>>(); D combined=null; DateTime updated=DateTime.MaxValue; var warnings=new List<string>();
+            foreach(string id in calendarIds.OrderBy(x=>x)) {
+                var snapshot=SnapshotStore.Read("timetree",id+"|"+anchor.ToString("yyyy-MM")); if(snapshot==null) return false;
+                try {
+                    var value=Json.Deserialize<D>(snapshot.Payload); var part=(D)value["model"];
+                    if(!A(part,"days").Any(d=>Convert.ToString(d)==anchor.ToString("yyyy-MM-dd"))) return false;
+                    if(combined==null) { combined=part; foreach(var week in A(part,"weeks")) combinedWeeks.Add(new List<object>()); }
+                    else if(Json.Serialize(part["days"])!=Json.Serialize(combined["days"])) return false;
+                    string name=calendarList.Where(c=>S(c,"id")==id).Select(c=>S(c,"name")).FirstOrDefault() ?? id;
+                    foreach(D e in A(part,"events")) { e["calendar_id"]=id; e["calendar_name"]=name; combinedEvents.Add(e); }
+                    var weeks=A(part,"weeks");
+                    for(int w=0;w<weeks.Length;w++) foreach(D placement in ((IEnumerable)weeks[w]).Cast<D>()) {
+                        var e=(D)placement["event"]; e["calendar_id"]=id; e["calendar_name"]=name; combinedWeeks[w].Add(placement);
+                    }
+                    updated=snapshot.Updated<updated ? snapshot.Updated : updated; if(S(value,"warning")!="") warnings.Add(S(value,"warning"));
+                } catch { return false; }
+            }
+            foreach(var week in combinedWeeks) {
+                var occupied=new List<int>();
+                foreach(D placement in week) {
+                    int mask=0; for(int day=(int)N(placement,"first");day<=(int)N(placement,"last");day++) mask|=1<<day;
+                    int row=occupied.FindIndex(used=>(used&mask)==0); if(row<0) { row=occupied.Count; occupied.Add(0); }
+                    occupied[row]|=mask; placement["row"]=row;
+                }
+            }
+            combined["events"]=combinedEvents.ToArray(); combined["weeks"]=combinedWeeks.Select(w=>w.ToArray()).ToArray();
+            ApplyView(combined); status.Text=String.Join(" · ",warnings); nextSync=updated.AddMinutes(Math.Max(1,syncMinutes)); return true;
+        }
         var saved=SnapshotStore.Read("timetree",calendarId+"|"+anchor.ToString("yyyy-MM"));
         if(saved==null) return false;
         try {
@@ -510,7 +544,28 @@ public partial class CalendarWindow : Window {
             calendarList=A(value,"calendars").Cast<D>().ToList(); calendars.ItemsSource=calendarList.Select(c=>S(c,"name")).ToList();
             int index=calendarList.FindIndex(c=>S(c,"id")==calendarId); calendars.SelectedIndex=index<0 && calendarList.Count>0 ? 0 : index;
             if(calendars.SelectedIndex>=0) calendarId=S(calendarList[calendars.SelectedIndex],"id");
+            calendarIds.RemoveWhere(id=>!calendarList.Any(c=>S(c,"id")==id));
+            if(calendarId!="") calendarIds.Add(calendarId);
         } finally { selectingCalendar=false; }
+    }
+    void ChooseCalendars(FrameworkElement anchorControl) {
+        var menu=TodoPanel.ActionMenu(anchorControl);
+        foreach(var calendarInfo in calendarList) {
+            string id=S(calendarInfo,"id"),name=S(calendarInfo,"name"); var item=TodoPanel.ActionItem((calendarIds.Contains(id) ? "✓ " : "○ ")+name);
+            item.IsCheckable=true; item.IsChecked=calendarIds.Contains(id); item.StaysOpenOnClick=true;
+            item.Click+=delegate {
+                SetCalendarVisible(id,item.IsChecked); item.IsChecked=calendarIds.Contains(id);
+                item.Header=(item.IsChecked ? "✓ " : "○ ")+name;
+            }; menu.Items.Add(item);
+        }
+        menu.IsOpen=true;
+    }
+    void SetCalendarVisible(string id,bool visible) {
+        if(!calendarList.Any(c=>S(c,"id")==id) || (!visible && calendarIds.Count==1)) return;
+        bool changed=visible ? calendarIds.Add(id) : calendarIds.Remove(id); if(!changed) return;
+        if(!calendarIds.Contains(calendarId)) calendarId=calendarIds.OrderBy(x=>x).First();
+        selectingCalendar=true; calendars.SelectedIndex=calendarList.FindIndex(c=>S(c,"id")==calendarId); selectingCalendar=false;
+        Refresh(); ScheduleSave();
     }
     void RestoreCalendarList() { var saved=SnapshotStore.Read("timetree","calendars"); if(saved!=null) try { SetCalendarList(Json.Deserialize<D>(saved.Payload)); } catch {} }
     void Receive(D data) {
@@ -518,7 +573,7 @@ public partial class CalendarWindow : Window {
             case "ready":
                 backendReady=true; SetCalendarList(data); bool force=pendingForce; pendingForce=false; Refresh(force);
                 break;
-            case "calendars": string previousCalendar=calendarId; SetCalendarList(data); if(previousCalendar!=calendarId) Refresh(); break;
+            case "calendars": string previousCalendar=calendarId; var previousIds=new HashSet<string>(calendarIds); SetCalendarList(data); if(previousCalendar!=calendarId || !previousIds.SetEquals(calendarIds)) Refresh(); break;
             case "error": if(N(data,"id")!=0 && (int)N(data,"id")!=generation) return; loading=false; status.Text=S(data,"message")+(model!=null ? " · 저장된 일정 유지" : ""); nextSync=DateTime.UtcNow.AddMinutes(Math.Max(1,syncMinutes)); break;
             case "view":
                 if((int)N(data,"id")!=generation) return;
@@ -554,7 +609,7 @@ public partial class CalendarWindow : Window {
         var button=Btn(prefix+S(e,"title"),delegate { Details(e); });
         button.Background=Brush(S(e,"background")); button.Foreground=Brush(S(e,"foreground")); button.Padding=new Thickness(5,2,5,2); button.Margin=new Thickness(2,1,2,1); button.HorizontalContentAlignment=HorizontalAlignment.Left;
         button.FontSize=12; button.Content=new TextBlock { Text=prefix+S(e,"title"), TextTrimming=TextTrimming.CharacterEllipsis, Foreground=button.Foreground, FontSize=12 };
-        button.ToolTip=S(e,"title"); button.Tag=e; return button;
+        button.ToolTip=(S(e,"calendar_name")=="" ? "" : S(e,"calendar_name")+" · ")+S(e,"title"); button.Tag=e; return button;
     }
     void DrawMonth() {
         var days=A(model,"days").Select(x=>DateTime.Parse((string)x,CultureInfo.InvariantCulture)).ToArray();
@@ -919,6 +974,26 @@ public partial class CalendarWindow : Window {
         window.calendarId="removed-calendar";
         window.Receive(new D { {"kind","calendars"},{"calendars",new[]{new D { {"id","cache-fixture"},{"name","저장된 캘린더"} }}} });
         Check(window.calendarId=="cache-fixture" && window.period.Text=="2026년 10월" && window.backend==null,"Changing the server calendar list did not select and restore the matching cached calendar");
+        var fixtureCalendars=new D { {"calendars",new[]{new D { {"id","cache-fixture"},{"name","저장된 캘린더"} },new D { {"id","second-fixture"},{"name","보조 캘린더"} }}} };
+        SnapshotStore.Write("timetree","calendars",Json.Serialize(fixtureCalendars)); window.SetCalendarList(fixtureCalendars);
+        SnapshotStore.Write("timetree","second-fixture|2026-10",Json.Serialize(new { model=october,warning="" }));
+        int expectedEvents=A(october,"events").Length*2;
+        window.SetCalendarVisible("second-fixture",true); Render(content);
+        WritePng(Render(content),System.IO.Path.ChangeExtension(report,null)+"-two-calendars.png");
+        Check(window.calendarIds.Count==2 && A(window.model,"events").Length==expectedEvents && window.backend==null,"Two cached calendars were not shown without a backend connection");
+        Check(A(window.model,"events").Cast<D>().Select(e=>S(e,"calendar_id")).Distinct().Count()==2,"Merged events lost their source calendar");
+        foreach(var week in A(window.model,"weeks")) {
+            var entries=((IEnumerable)week).Cast<D>().ToList();
+            for(int a=0;a<entries.Count;a++) for(int b=a+1;b<entries.Count;b++)
+                Check(N(entries[a],"row")!=N(entries[b],"row") || N(entries[a],"last")<N(entries[b],"first") || N(entries[b],"last")<N(entries[a],"first"),"Merged calendar events overlap in the same row");
+        }
+        Check(window.EventCalendar(new D { {"calendar_id","second-fixture"} })=="second-fixture" && window.EventCalendar(null)=="cache-fixture","Calendar edit or create used the wrong source");
+        window.Save(); var multiRestored=new CalendarWindow("",false);
+        Check(multiRestored.calendarIds.SetEquals(window.calendarIds) && multiRestored.calendarId==window.calendarId,"Multiple calendar selection was not restored"); multiRestored.todoPanel.Dispose();
+        window.SetCalendarVisible("cache-fixture",false); window.SetCalendarVisible("second-fixture",false);
+        Check(window.calendarIds.SetEquals(new[]{"second-fixture"}) && window.calendarId=="second-fixture","Last calendar was hidden or the add target was not updated");
+        window.Receive(new D { {"kind","calendars"},{"calendars",A(fixtureCalendars,"calendars").Take(1).ToArray()} });
+        Check(window.calendarIds.SetEquals(new[]{"cache-fixture"}) && window.calendarId=="cache-fixture","Removed calendar selection was not pruned");
         window.SetSyncMinutes(0); Check(window.syncMinutes==0,"Manual sync mode did not apply");
         window.SetTodoWidth(400); Render(content);
         Check(Math.Abs(window.todoColumn.ActualWidth-400)<2 && window.calendarColumn.ActualWidth>=420,"Resizing Todo Mate did not preserve calendar space");

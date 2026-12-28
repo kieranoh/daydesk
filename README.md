@@ -26,7 +26,7 @@ TimeTree 일정과 Todo Mate 할 일을 한 화면에 표시하는 Windows 바�
 
 | 영역 | 지원 기능 |
 | --- | --- |
-| TimeTree | 월간 달력, 원래 일정 색상과 라벨, 일정 추가·수정·삭제, 선택한 반복 회차 편집 |
+| TimeTree | 여러 캘린더 함께 표시, 월간 달력, 원래 일정 색상과 라벨, 일정 추가·수정·삭제, 선택한 반복 회차 편집 |
 | Todo Mate | 날짜별 할 일, 카테고리 선택, 추가·수정·삭제·완료·알림 |
 | 화면 | 배경 투명도 조절, 할 일 영역 폭 조절, 모든 테두리와 모서리에서 크기 조절 |
 | 동기화 | 암호화한 로컬 캐시, 수동 또는 15·30·60분 동기화, 직접 변경 시 갱신 |
@@ -39,7 +39,7 @@ TimeTree는 기본으로 기준 월의 앞뒤 6개월을 포함한 13개월을 �
 
 **Windows 10 1809 이상 또는 Windows 11의 x64 환경**을 대상으로 합니다. .NET Framework 4.6.2 이상이 필요합니다.
 
-1. [Releases](https://github.com/kieranoh/daydesk/releases/latest)에서 `Daydesk-Setup-1.4.1-x64.exe`를 받습니다.
+1. [Releases](https://github.com/kieranoh/daydesk/releases/latest)에서 `Daydesk-Setup-1.5.0-x64.exe`를 받습니다.
 2. 설치 경로를 선택합니다.
 3. 바탕화면 바로가기, Windows 로그인 시 자동 실행, CLI를 PATH에 추가할지 선택합니다.
 4. 설치를 마치고 Daydesk를 실행합니다.
@@ -47,7 +47,7 @@ TimeTree는 기본으로 기준 월의 앞뒤 6개월을 포함한 13개월을 �
 설치파일은 전자서명되어 있지 않습니다. 같은 릴리스의 `.sha256` 파일로 다운로드한 파일을 확인할 수 있습니다.
 
 ```powershell
-Get-FileHash .\Daydesk-Setup-1.4.1-x64.exe -Algorithm SHA256
+Get-FileHash .\Daydesk-Setup-1.5.0-x64.exe -Algorithm SHA256
 ```
 
 ### 업데이트
@@ -92,6 +92,7 @@ Todo Mate가 사용하는 Firebase에 본인 계정으로 연결합니다. 사�
 
 ## 사용 방법
 
+- **여러 TimeTree 캘린더:** 월 이동 버튼 옆의 **함께 보기**에서 표시할 캘린더를 체크합니다. 각 캘린더의 일정 색상과 라벨을 유지하며 선택은 재실행 후에도 보존됩니다. 상단 캘린더 선택은 **새 일정 추가 대상**입니다. 기존 일정은 원래 캘린더에서 수정·삭제되며, 편집창에 대상 캘린더 이름이 표시됩니다.
 - **날짜 선택:** 달력의 날짜를 누르면 오른쪽 할 일 목록도 그 날짜로 이동합니다.
 - **TimeTree:** 상단의 **일정 추가**를 누르거나 기존 일정을 눌러 편집합니다. 실제 캘린더의 라벨 이름과 색상으로 선택할 수 있습니다. 삭제는 확인 후 실행됩니다.
 - **반복 일정:** 선택한 회차만 수정·삭제합니다. 반복 회차의 종일 여부 변경은 원본 TimeTree에서 하세요.
@@ -213,7 +214,7 @@ TimeTree 계정 연결도 앱의 설정에서 진행합니다. 개인 Codex 설�
 powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build_release.ps1
 ```
 
-빌드 도구는 공식 배포처에서 Python·Node 런타임과 Inno Setup을 받아 `build/`에 준비합니다. 생성되는 파일은 `dist/Daydesk-Setup-1.4.1-x64.exe`입니다. 빌드 전에 커밋된 기본 설정을 사용하며 빌드한 사람의 로그인 정보나 일정 캐시는 복사하지 않습니다.
+빌드 도구는 공식 배포처에서 Python·Node 런타임과 Inno Setup을 받아 `build/`에 준비합니다. 생성되는 파일은 `dist/Daydesk-Setup-1.5.0-x64.exe`입니다. 빌드 전에 커밋된 기본 설정을 사용하며 빌드한 사람의 로그인 정보나 일정 캐시는 복사하지 않습니다.
 
 <details>
 <summary>코드 구성과 테스트</summary>
