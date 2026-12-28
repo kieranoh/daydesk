@@ -15,12 +15,25 @@ sealed class TreeEventDialog : Window {
     internal string SaveWarning;
     internal bool Attempted;
     internal Action<object> UpdateLabels;
+    internal Func<string,Task<D>> LoadCalendar;
+    internal string CalendarId;
+    internal bool ChangingCalendar;
     bool saving;
     static string Text(D d,string key) { object value; return d.TryGetValue(key,out value) && value!=null ? Convert.ToString(value,CultureInfo.InvariantCulture) : ""; }
     internal TreeEventDialog(D info,Func<D,Task<D>> write,bool deleteIntent=false) {
         var form=(D)info["form"]; bool adding=info["event"]==null,recurring=Equals(info["recurring"],true);
+        CalendarId=Text(info,"calendar_id");
         var fields=new StackPanel();
-        if(Text(info,"calendar_name")!="") { var target=Theme.Text(Text(info,"calendar_name"),12); target.Margin=new Thickness(0,0,0,8); target.TextWrapping=TextWrapping.Wrap; fields.Children.Add(target); }
+        ComboBox calendarChoice=null;
+        if(adding && info.ContainsKey("calendars")) {
+            calendarChoice=new ComboBox { Height=34 }; CalendarWindow.StyleCalendarSelector(calendarChoice,true);
+            foreach(D calendar in ((IEnumerable)info["calendars"]).Cast<D>()) {
+                var option=new ComboBoxItem { Content=Text(calendar,"name"),Tag=Text(calendar,"id"),ToolTip=Text(calendar,"name") }; calendarChoice.Items.Add(option);
+                if(Text(calendar,"id")==CalendarId) calendarChoice.SelectedItem=option;
+            }
+            var row=new DockPanel { Margin=new Thickness(0,0,0,10) }; row.Children.Add(new Label { Content="캘린더",Target=calendarChoice,Width=48,Padding=new Thickness(0),Foreground=Theme.Muted,VerticalAlignment=VerticalAlignment.Center }); row.Children.Add(calendarChoice); fields.Children.Add(row);
+            AutomationProperties.SetName(calendarChoice,"저장할 TimeTree 캘린더");
+        } else if(Text(info,"calendar_name")!="") { var target=Theme.Text(Text(info,"calendar_name"),12); target.Margin=new Thickness(0,0,0,8); target.TextWrapping=TextWrapping.Wrap; fields.Children.Add(target); }
         var title=new TextBox { Text=Text(form,"title"),FontSize=17,MinHeight=38,VerticalContentAlignment=VerticalAlignment.Center,Padding=new Thickness(2,6,2,6),Background=System.Windows.Media.Brushes.White,BorderThickness=new Thickness(0,0,0,1) };
         var titleRow=new DockPanel { Margin=new Thickness(0,0,0,12) }; titleRow.Children.Add(new Label { Content="제목",Target=title,Width=36,Padding=new Thickness(0),Foreground=Theme.Muted,VerticalAlignment=VerticalAlignment.Center }); titleRow.Children.Add(title); fields.Children.Add(titleRow); AutomationProperties.SetName(title,"일정 제목");
         var labels=new ComboBox { Height=34 }; CalendarWindow.StyleCalendarSelector(labels,true);
@@ -86,7 +99,7 @@ sealed class TreeEventDialog : Window {
                 (allDay.IsChecked!=true && (!TimeSpan.TryParseExact(startTime.Text,"hh\\:mm",CultureInfo.InvariantCulture,out a) || !TimeSpan.TryParseExact(endTime.Text,"hh\\:mm",CultureInfo.InvariantCulture,out b) || a.TotalHours>=24 || b.TotalHours>=24 || end.SelectedDate.Value.Add(b)<=start.SelectedDate.Value.Add(a))))) {
                 message.Foreground=Theme.Brush("#B23B49"); message.Text="제목과 시작·종료 날짜를 확인해 주세요. 시간은 HH:mm 형식입니다."; return;
             }
-            var request=new D { {"action",removing ? "event-delete" : adding ? "event-add" : "event-update"},{"event",info["event"]},{"version",info["version"]},{"confirm_delete",removing},
+            var request=new D { {"action",removing ? "event-delete" : adding ? "event-add" : "event-update"},{"calendar_id",CalendarId},{"event",info["event"]},{"version",info["version"]},{"confirm_delete",removing},
                 {"form",new D { {"title",title.Text},{"all_day",allDay.IsChecked==true},{"start_date",start.SelectedDate.HasValue ? start.SelectedDate.Value.ToString("yyyy-MM-dd") : ""},{"end_date",end.SelectedDate.HasValue ? end.SelectedDate.Value.ToString("yyyy-MM-dd") : ""},
                     {"start_time",startTime.Text},{"end_time",endTime.Text},{"label_id",selectedLabel},{"location",location.Text},{"note",note.Text},{"url",url.Text} }} };
             if(info.ContainsKey("original_form")) request["original_form"]=info["original_form"];
@@ -102,6 +115,23 @@ sealed class TreeEventDialog : Window {
         Action confirm=delegate { confirmUntil=DateTime.UtcNow.AddSeconds(10); delete.Content="삭제 확인"; message.Foreground=Theme.Brush("#B23B49"); message.Text=(recurring ? "선택한 반복 회차" : "이 일정")+"를 TimeTree에서도 삭제하시겠습니까? 한 번 더 누르면 삭제됩니다."; };
         delete.Click+=async delegate { if(DateTime.UtcNow>confirmUntil) { confirm(); return; } await submit(true); };
         save.Click+=async delegate { await submit(false); };
+        int calendarGeneration=0; bool restoringCalendar=false;
+        Closed+=delegate { calendarGeneration++; };
+        if(calendarChoice!=null) calendarChoice.SelectionChanged+=async delegate {
+            if(restoringCalendar || saving || calendarChoice.SelectedItem==null) return;
+            string id=Convert.ToString(((ComboBoxItem)calendarChoice.SelectedItem).Tag); int revision=++calendarGeneration;
+            ChangingCalendar=true; save.IsEnabled=labels.IsEnabled=false; message.Foreground=Theme.Brush("#5B6268"); message.Text="캘린더 라벨을 불러오는 중…";
+            try {
+                var next=await LoadCalendar(id);
+                if(revision!=calendarGeneration) return;
+                selectedLabel=Convert.ToInt32(((D)next["form"])["label_id"]); UpdateLabels(next["labels"]); CalendarId=id;
+                message.Text="시간은 한국 기준이며, 변경 사항은 TimeTree에 저장됩니다.";
+            } catch(Exception error) {
+                if(revision!=calendarGeneration) return;
+                restoringCalendar=true; calendarChoice.SelectedItem=calendarChoice.Items.Cast<ComboBoxItem>().FirstOrDefault(c=>Convert.ToString(c.Tag)==CalendarId); restoringCalendar=false;
+                message.Foreground=Theme.Brush("#B23B49"); message.Text="캘린더를 바꾸지 못했습니다. "+error.Message;
+            } finally { if(revision==calendarGeneration) { ChangingCalendar=false; save.IsEnabled=labels.IsEnabled=true; } }
+        };
         if(deleteIntent && !adding) confirm();
     }
 }
@@ -116,15 +146,28 @@ public partial class CalendarWindow {
         try {
             status.Text="일정 편집 정보를 불러오는 중…";
             var info=await RunTreeRequest(new D { {"action","event-form"},{"calendar_id",target},{"event",item},{"date",selected.ToString("yyyy-MM-dd")},{"anchor",anchor.ToString("yyyy-MM-dd")} });
+            info["calendar_id"]=target; if(item==null) info["calendars"]=calendarList.ToArray();
             info["calendar_name"]=calendarList.Where(c=>S(c,"id")==target).Select(c=>S(c,"name")).FirstOrDefault() ?? target;
-            dialog=new TreeEventDialog(info,request=> { request["calendar_id"]=target; return RunTreeRequest(request); },deleteIntent) { Owner=this };
+            dialog=new TreeEventDialog(info,RunTreeRequest,deleteIntent) { Owner=this };
+            dialog.LoadCalendar=async id=> {
+                if(!calendarList.Any(c=>S(c,"id")==id)) throw new InvalidOperationException("캘린더를 다시 선택해 주세요.");
+                var request=new D { {"action","event-form"},{"calendar_id",id},{"date",selected.ToString("yyyy-MM-dd")},{"anchor",anchor.ToString("yyyy-MM-dd")} };
+                var next=await RunTreeRequest(request);
+                if(next.ContainsKey("labels_cached") && !B(next,"labels_cached")) {
+                    await RunTreeRequest(new D { {"action","event-labels"},{"calendar_id",id} }); next=await RunTreeRequest(request);
+                }
+                return next;
+            };
             if(info.ContainsKey("labels_cached") && !B(info,"labels_cached")) dialog.Loaded+=async delegate {
-                try { var labels=await RunTreeRequest(new D { {"action","event-labels"},{"calendar_id",target} }); if(dialog.IsVisible) dialog.UpdateLabels(labels["labels"]); }
+                try { var labels=await RunTreeRequest(new D { {"action","event-labels"},{"calendar_id",target} }); if(dialog.IsVisible && !dialog.ChangingCalendar && dialog.CalendarId==target) dialog.UpdateLabels(labels["labels"]); }
                 catch { if(dialog.IsVisible) status.Text="라벨을 불러오지 못했습니다. 현재 라벨은 유지됩니다."; }
             };
             bool saved=dialog.ShowDialog()==true;
             calendarEditing=false;
-            if(saved) { selected=anchor=dialog.SavedDate; expandedWeekStart=null; Refresh(!string.IsNullOrEmpty(dialog.SaveWarning)); if(!string.IsNullOrEmpty(dialog.SaveWarning)) status.Text=dialog.SaveWarning; }
+            if(saved) {
+                if(item==null) { calendarId=dialog.CalendarId; calendarIds.Add(calendarId); selectingCalendar=true; calendars.SelectedIndex=calendarList.FindIndex(c=>S(c,"id")==calendarId); selectingCalendar=false; ScheduleSave(); }
+                selected=anchor=dialog.SavedDate; expandedWeekStart=null; Refresh(!string.IsNullOrEmpty(dialog.SaveWarning)); if(!string.IsNullOrEmpty(dialog.SaveWarning)) status.Text=dialog.SaveWarning;
+            }
             else if(dialog.Attempted) Refresh(true);
             else status.Text="";
         } catch(Exception error) { status.Text=error.Message; }

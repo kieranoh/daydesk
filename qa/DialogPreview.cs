@@ -11,6 +11,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Automation;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using D=System.Collections.Generic.Dictionary<string,object>;
 
 static class DialogPreview {
@@ -18,6 +19,7 @@ static class DialogPreview {
         for(int i=0;i<VisualTreeHelper.GetChildrenCount(item);i++) { var child=VisualTreeHelper.GetChild(item,i); if(child is T) yield return (T)child; foreach(var nested in Children<T>(child)) yield return nested; }
     }
     static void Check(bool value,string message) { if(!value) throw new Exception(message); }
+    static void Pump() { var frame=new DispatcherFrame(); Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>frame.Continue=false)); Dispatcher.PushFrame(frame); }
     static void CheckDate(DatePicker date) {
         date.UpdateLayout(); var input=(DatePickerTextBox)date.Template.FindName("PART_TextBox",date);
         Check(input.ViewportWidth>=100 && input.ExtentWidth<=input.ViewportWidth+1,"Date text was clipped");
@@ -45,7 +47,9 @@ static class DialogPreview {
         todo.Title="디자인 검증 · 할 일 추가"; todo.ShowInTaskbar=true; todo.Left=100; todo.Top=100; todo.WindowStartupLocation=WindowStartupLocation.Manual;
         var form=new D { {"title",""},{"all_day",true},{"start_date","2026-11-03"},{"end_date","2026-11-03"},{"start_time","09:00"},{"end_time","10:00"},{"label_id",2},{"note",""},{"location",""},{"url",""} };
         var info=new D { {"form",form},{"event",null},{"version",""},{"recurring",false},{"labels",new object[] { new D { {"id",2},{"name","연구"},{"color",0x2ecc87} } }} };
-        Func<D,Task<D>> noWrite=request=> { throw new InvalidOperationException("이 창은 디자인 검증용이며 원격 저장을 하지 않습니다."); };
+        info["calendar_id"]="first"; info["calendars"]=new[]{new D { {"id","first"},{"name","개인 캘린더"} },new D { {"id","second"},{"name","함께 쓰는 캘린더"} }};
+        D attemptedWrite=null;
+        Func<D,Task<D>> noWrite=request=> { attemptedWrite=request; throw new InvalidOperationException("이 창은 디자인 검증용이며 원격 저장을 하지 않습니다."); };
         var tree=(Window)Activator.CreateInstance(assembly.GetType("TreeEventDialog"),BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public,null,new object[] { info,noWrite,false },null);
         tree.Title="디자인 검증 · 일정 추가"; tree.ShowInTaskbar=true; tree.Left=550; tree.Top=100; tree.WindowStartupLocation=WindowStartupLocation.Manual;
         todo.Show(); tree.Show();
@@ -55,7 +59,7 @@ static class DialogPreview {
             var content=Children<TextBox>(todo).Single(b=>AutomationProperties.GetName(b)=="할 일 내용");
             Check(content.MinLines==1 && content.MaxLines==3 && content.ActualHeight<44,"Task editor is not compact");
             Check(Children<CheckBox>(todo).Count()==1 && Children<CheckBox>(todo).All(b=>Convert.ToString(b.Content)=="알림 설정"),"Completion checkbox remained in composer");
-            Check(todo.ActualHeight<400 && tree.ActualHeight<490,"Default dialogs are too large");
+            Check(todo.ActualHeight<400 && tree.ActualHeight<510,"Default dialogs are too large");
             foreach(var date in Children<DatePicker>(todo).Where(d=>d.IsVisible)) CheckDate(date);
             foreach(var date in Children<DatePicker>(tree)) CheckDate(date);
             var picker=Children<DatePicker>(tree).First(); picker.IsDropDownOpen=true; tree.UpdateLayout();
@@ -74,6 +78,31 @@ static class DialogPreview {
             title.FontSize=17; tree.UpdateLayout();
             var image=new RenderTargetBitmap((int)tree.ActualWidth,(int)tree.ActualHeight,96,96,PixelFormats.Pbgra32); image.Render(tree);
             var png=new PngBitmapEncoder(); png.Frames.Add(BitmapFrame.Create(image)); using(var file=File.Create(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"tree-dialog-preview.png"))) png.Save(file);
+            var choice=Children<ComboBox>(tree).Single(c=>AutomationProperties.GetName(c)=="저장할 TimeTree 캘린더");
+            var labelChoice=Children<ComboBox>(tree).Single(c=>AutomationProperties.GetName(c)=="캘린더 라벨");
+            var add=Children<Button>(tree).Single(b=>Equals(b.Content,"추가"));
+            var loaderField=tree.GetType().GetField("LoadCalendar",BindingFlags.Instance|BindingFlags.NonPublic);
+            var idField=tree.GetType().GetField("CalendarId",BindingFlags.Instance|BindingFlags.NonPublic);
+            var pending=new System.Collections.Generic.List<TaskCompletionSource<D>>();
+            Func<string,Task<D>> load=id=> { var result=new TaskCompletionSource<D>(); pending.Add(result); return result.Task; };
+            loaderField.SetValue(tree,load);
+            string draft=title.Text; DateTime? draftDate=Children<DatePicker>(tree).First().SelectedDate;
+            choice.SelectedIndex=1; Check(!add.IsEnabled && !labelChoice.IsEnabled,"Saving was possible before calendar labels loaded");
+            add.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Check(attemptedWrite==null,"A pending calendar selection wrote to the old calendar");
+            choice.SelectedIndex=0;
+            pending[1].SetResult(new D { {"form",new D { {"label_id",2} }},{"labels",info["labels"]} }); Pump();
+            pending[0].SetResult(new D { {"form",new D { {"label_id",7} }},{"labels",new[]{new D { {"id",7},{"name","오래된 응답"},{"color",0x4477aa} }}} }); Pump();
+            Check(Convert.ToString(idField.GetValue(tree))=="first" && Convert.ToInt32(((ComboBoxItem)labelChoice.SelectedItem).Tag)==2,"An old label response replaced the current calendar");
+            choice.SelectedIndex=1; pending[2].SetException(new InvalidOperationException("synthetic connection failure")); Pump();
+            Check(choice.SelectedIndex==0 && add.IsEnabled && Convert.ToString(idField.GetValue(tree))=="first","A failed calendar load did not restore the previous target");
+            choice.SelectedIndex=1; pending[3].SetResult(new D { {"form",new D { {"label_id",7} }},{"labels",new[]{new D { {"id",7},{"name","공유 일정"},{"color",0x4477aa} }}} }); Pump();
+            Check(Convert.ToString(idField.GetValue(tree))=="second" && Convert.ToInt32(((ComboBoxItem)labelChoice.SelectedItem).Tag)==7 && add.IsEnabled,"Calendar selection did not load its remembered label");
+            Check(title.Text==draft && Children<DatePicker>(tree).First().SelectedDate==draftDate,"Switching calendars discarded the draft");
+            add.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Pump();
+            Check(attemptedWrite!=null && Equals(attemptedWrite["calendar_id"],"second") && Convert.ToInt32(((D)attemptedWrite["form"])["label_id"])==7,"Save did not use the selected calendar and label");
+            var editInfo=new D(info); editInfo["event"]=new D { {"uuid","synthetic-event"} }; editInfo["calendar_name"]="원래 캘린더";
+            var edit=(Window)Activator.CreateInstance(assembly.GetType("TreeEventDialog"),BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public,null,new object[] { editInfo,noWrite,false },null);
+            edit.Show(); edit.UpdateLayout(); Check(!Children<ComboBox>(edit).Any(c=>AutomationProperties.GetName(c)=="저장할 TimeTree 캘린더"),"Editing offered to move an existing event to another calendar"); edit.Close();
             File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"dialog-layout-result.json"),new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new { passed=true,todoHeight=todo.ActualHeight,treeHeight=tree.ActualHeight,oneLineComposer=true,noCompletionCheckbox=true,dateAndTimeNotClipped=true,weekdayLabels=weekdays }));
             todo.Close(); tree.Close(); return;
         }
