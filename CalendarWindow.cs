@@ -67,7 +67,7 @@ public partial class CalendarWindow : Window {
     WidgetCommands commands;
     Window settings;
     Action<bool> changeSettingsTab;
-    bool closing, loading, awaitingInitialConnections;
+    bool closing, loading, awaitingInitialConnections, initialAccountPage;
     bool pinBack;
     ToggleButton backSwitch,transparencySwitch;
     const uint KeepPositionNoActivate=0x0213; // Preserve position, size and owner order without taking focus.
@@ -312,7 +312,7 @@ public partial class CalendarWindow : Window {
         Activated += delegate { todoPanel.RefreshAfterBrowser(); };
         Loaded+=delegate { PlaceBehind(); };
         Closed += delegate { closing=true; if(commands!=null) commands.Dispose(); autosync.Stop(); saveDelay.Stop(); Save(); todoPanel.Dispose(); StopBackend(); };
-        SetTransparency(backgroundTransparency); UpdatePeriod(); ShowSelectedTodos();
+        initialAccountPage=ShouldPromptForAccounts; SetTransparency(backgroundTransparency); UpdatePeriod(); ShowSelectedTodos();
         EnsureRecommended();
         if(connect) { Loaded += delegate { RestoreCalendarList(); Refresh(); autosync.Start(); commands=new WidgetCommands(Dispatcher,HandleCommand,Close); if(ShouldPromptForAccounts) Dispatcher.BeginInvoke(new Action(()=>ShowSettings(true))); }; }
     }
@@ -378,7 +378,7 @@ public partial class CalendarWindow : Window {
         backgroundTransparency=Math.Max(0,Math.Min(95,value));
         if(backgroundTransparency>0) lastTransparency=backgroundTransparency;
         if(transparencySwitch!=null) transparencySwitch.IsChecked=backgroundTransparency>0;
-        bool light=backgroundTransparency==0 || awaitingInitialConnections;
+        bool light=backgroundTransparency==0 || initialAccountPage;
         WidgetTheme.Palette(widgetResources,light);
         brand.Foreground=Brush(light ? "#137A49" : "#2ECC87"); plate.BorderBrush=Brush(light ? "#CDDAD1" : "#40C7E3F8");
         plate.Background=light ? Brush("#F1F5F2") : new SolidColorBrush(Color.FromArgb((byte)Math.Round(255*(1-backgroundTransparency/100)),16,42,62));
@@ -709,7 +709,7 @@ public partial class CalendarWindow : Window {
         var stack=new StackPanel { Margin=new Thickness(0,0,10,0) }; var appearance=new ScrollViewer { Content=stack,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled }; body.Children.Add(appearance);
         var accounts=new ScrollViewer { Content=AccountSettingsPage(),VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled }; body.Children.Add(accounts);
         Button appearanceTab=null,accountTab=null;
-        Action<bool> selectTab=delegate(bool account) { appearance.Visibility=account ? Visibility.Collapsed : Visibility.Visible; accounts.Visibility=account ? Visibility.Visible : Visibility.Collapsed; appearanceTab.Background=account ? Brush("#18FFFFFF") : new SolidColorBrush(Green); appearanceTab.Foreground=new SolidColorBrush(account ? Ink : DarkInk); accountTab.Background=account ? new SolidColorBrush(Green) : Brush("#18FFFFFF"); accountTab.Foreground=new SolidColorBrush(account ? DarkInk : Ink); reset.Visibility=account ? Visibility.Collapsed : Visibility.Visible; skip.Visibility=account ? Visibility.Visible : Visibility.Collapsed; };
+        Action<bool> selectTab=delegate(bool account) { SetAccountPage(account); appearance.Visibility=account ? Visibility.Collapsed : Visibility.Visible; accounts.Visibility=account ? Visibility.Visible : Visibility.Collapsed; appearanceTab.Background=account ? Brush("#18FFFFFF") : new SolidColorBrush(Green); appearanceTab.Foreground=new SolidColorBrush(account ? Ink : DarkInk); accountTab.Background=account ? new SolidColorBrush(Green) : Brush("#18FFFFFF"); accountTab.Foreground=new SolidColorBrush(account ? DarkInk : Ink); reset.Visibility=account ? Visibility.Collapsed : Visibility.Visible; skip.Visibility=account ? Visibility.Visible : Visibility.Collapsed; };
         changeSettingsTab=selectTab;
         appearanceTab=Btn("화면 설정",delegate { selectTab(false); }); accountTab=Btn("계정 연결",delegate { selectTab(true); }); tabs.Children.Add(appearanceTab); tabs.Children.Add(accountTab); selectTab(showAccounts);
         stack.Children.Add(Text("화면",16,true));
@@ -750,7 +750,7 @@ public partial class CalendarWindow : Window {
         };
         settings.KeyDown+=delegate(object sender,KeyEventArgs e) { if(e.Key==Key.Escape) settings.Close(); };
         settings.Closing+=delegate(object sender,System.ComponentModel.CancelEventArgs e) { if(connectionBusy) { e.Cancel=true; notice.Text="계정 연결 확인을 마친 뒤 닫아 주세요."; } };
-        settings.Closed += delegate { settings=null; changeSettingsTab=null; Save(); PlaceBehind(); }; settings.Show();
+        settings.Closed += delegate { SetAccountPage(false); settings=null; changeSettingsTab=null; Save(); PlaceBehind(); }; settings.Show();
     }
 
     static BitmapSource Render(FrameworkElement element) {
@@ -858,9 +858,9 @@ public partial class CalendarWindow : Window {
         window.calendars.SelectedIndex=0; Render(content);
         Check(Descendants<Button>(window.calendar).Any(b=>b.Tag is D),"Month event was not laid out");
         var button=Descendants<Button>(window.calendar).First(b=>b.Tag is D); var originalColor=((SolidColorBrush)button.Background).Color;
-        window.awaitingInitialConnections=true; window.SetTransparency(80);
+        window.awaitingInitialConnections=true; window.SetAccountPage(true); window.SetTransparency(80);
         Check(((SolidColorBrush)window.plate.Background).Color.A==255 && N(window.State(),"transparency")==80,"First login must keep the background opaque without replacing the saved transparency");
-        window.awaitingInitialConnections=false; window.SetTransparency(80); var image=Render(content);
+        window.SetAccountPage(false); Check(((SolidColorBrush)window.plate.Background).Color.A==51,"Leaving setup did not restore transparency"); window.awaitingInitialConnections=false; var image=Render(content);
         button=Descendants<Button>(window.calendar).First(b=>b.Tag is D);
         Check(window.Opacity==1,"Window opacity must stay at one"); Check(window.brand.Opacity==1,"Text must stay opaque");
         Check(((SolidColorBrush)window.brand.Foreground).Color.A==255,"Text brush lost opacity");
@@ -1019,9 +1019,9 @@ public partial class CalendarWindow : Window {
         catch(InvalidOperationException) { Check(!B(window.prefs,"account_setup_deferred"),"A rejected skip was persisted"); }
         finally { window.connectionBusy=false; }
         var savedAuth=SnapshotStore.ReadFile(AppPaths.TreeAuth).Payload;
-        window.DeferAccountSetup(); window.SetTransparency(65);
-        Check(!window.ShouldPromptForAccounts && ((SolidColorBrush)window.plate.Background).Color.A==255 && window.backgroundTransparency==65,"Skipping account setup changed transparency or still prompts");
-        var deferredWindow=new CalendarWindow("",false); deferredWindow.awaitingInitialConnections=true;
+        window.SetAccountPage(true); window.DeferAccountSetup();
+        Check(!window.ShouldPromptForAccounts && ((SolidColorBrush)window.plate.Background).Color.A==89 && window.backgroundTransparency==65,"Skipping account setup changed transparency or still prompts");
+        var deferredWindow=new CalendarWindow("",false); deferredWindow.awaitingInitialConnections=true; deferredWindow.SetAccountPage(true); Check(((SolidColorBrush)deferredWindow.plate.Background).Color.A==89,"Deferred login forced opaque mode after restart");
         Check(!deferredWindow.ShouldPromptForAccounts && SnapshotStore.ReadFile(AppPaths.TreeAuth).Payload==savedAuth,"Deferred setup did not persist or changed credentials");
         var accountPage=(StackPanel)deferredWindow.AccountSettingsPage();
         var guides=accountPage.Children.OfType<DockPanel>().SelectMany(p=>p.Children.OfType<Button>()).Where(b=>AutomationProperties.GetName(b).EndsWith(" 연결 방법")).ToList();

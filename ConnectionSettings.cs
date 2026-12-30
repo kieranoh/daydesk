@@ -18,10 +18,15 @@ public partial class CalendarWindow {
         using(var client=new MateClient(MateClient.Folder)) return AppPaths.TreeConnected && client.Connected;
     }
     bool ShouldPromptForAccounts { get { return awaitingInitialConnections && !B(prefs,"account_setup_deferred"); } }
+    void SetAccountPage(bool visible) {
+        initialAccountPage=visible && ShouldPromptForAccounts;
+        SetTransparency(backgroundTransparency);
+    }
     void DeferAccountSetup() {
         if(!CanClose()) throw new InvalidOperationException("진행 중인 연결·저장을 마친 뒤 건너뛰어 주세요.");
         prefs["account_setup_deferred"]=true;
         if(!Save()) throw new IOException("나중에 연결 설정을 저장하지 못했습니다. 다시 시도해 주세요.");
+        SetAccountPage(false);
     }
     async Task<D> CheckTreeConnection(string email,string password) {
         var result=await RunTreeRequest(new D { {"action","test-timetree"},{"email",email},{"password",password} });
@@ -53,7 +58,7 @@ public partial class CalendarWindow {
         catch(Exception error) { message.Text=error.Message; }
         finally {
             connectionBusy=false; page.IsEnabled=true;
-            if(awaitingInitialConnections && RequiredAccountsConnected()) { awaitingInitialConnections=false; SetTransparency(backgroundTransparency); }
+            if(awaitingInitialConnections && RequiredAccountsConnected()) { awaitingInitialConnections=false; SetAccountPage(false); }
         }
     }
     void ResetTreeView() {
@@ -79,7 +84,7 @@ public partial class CalendarWindow {
         };
 
         label("PlayMCP는 선택 사항입니다.\n나중에도 설정 → 계정 연결에서 연결할 수 있습니다.");
-        if(awaitingInitialConnections) label("두 계정 연결 전에는 불투명한 배경을 유지합니다.");
+        if(ShouldPromptForAccounts) label("첫 계정 설정을 닫으면 저장한 배경 투명도가 적용됩니다.");
 
         title("TimeTree");
         guide("TimeTree","1. TimeTree에서 사용하는 이메일과 비밀번호를 입력합니다.\n2. ‘로그인·연결’을 누릅니다.\n3. 아래 ‘표시할 캘린더’에서 사용할 캘린더를 선택합니다.\n\nTimeTree MCP는 설치파일에 함께 설치됩니다. Codex·Node·Python이나 API 키를 따로 준비하지 않으셔도 됩니다.");
