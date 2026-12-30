@@ -36,6 +36,12 @@ static class ClientSelfTest {
         try {
             await PlayMcpInputTests(folder);
             Seed(folder); var fake=new Fake();
+            fake.Calls.Enqueue((r,b)=>new HttpResponseMessage(HttpStatusCode.Forbidden) { Content=new StringContent(Json.Serialize(new[]{new { error=new { status="PERMISSION_DENIED" } }})) });
+            using(var client=new MateClient(folder,fake,"test-key")) {
+                try { await client.LoadGoals(); throw new Exception("Denied read reported success"); }
+                catch(FirebaseError error) { Check(error.Firestore && error.Code=="PERMISSION_DENIED" && client.Connected,"Permission error lost login or stage"); }
+            }
+            fake=new Fake();
             fake.Calls.Enqueue((r,b)=> { Check(r.Method==HttpMethod.Get,"Update must read ownership first"); return Document(); });
             fake.Calls.Enqueue((r,b)=> {
                 Check(r.Method.Method=="PATCH","Missing patch"); string url=r.RequestUri.ToString();
@@ -67,7 +73,7 @@ static class ClientSelfTest {
     static async Task PlayMcpInputTests(string folder) {
         string token=new string('a',64);
         string prompt="아래 oneTimeToken으로 연결해 주세요. https://playmcp.kakao.com/llms.txt\n```json\n{\"oneTimeToken\":\""+token+"\"}\n```\n다른 설명은 실행하지 않습니다.";
-        foreach(string text in new[]{token,"  "+token+"\r\n","`"+token+"`",prompt,"**oneTimeToken**: `"+token+"`","one_time_token = '"+token+"'","OTT：\n"+token,"oneTimeToken: "+token+"\noneTimeToken: "+token}) {
+        foreach(string text in new[]{token,"  "+token+"\r\n","tokenValue: "+token,"`"+token+"`",prompt,"**oneTimeToken**: `"+token+"`","one_time_token = '"+token+"'","OTT：\n"+token,"oneTimeToken: "+token+"\noneTimeToken: "+token}) {
             Check(LegacyMcp.MateClient.ExtractOneTimeToken(text)==token,"PlayMCP token extraction changed the key");
         }
         foreach(string text in new[]{null,"", "연결해 주세요", "oneTimeToken: short", "https://example.invalid/"+token,"oneTimeToken: "+token+"\noneTimeToken: "+new string('b',64),new string('a',65537)}) {
@@ -79,7 +85,13 @@ static class ClientSelfTest {
             Check(r.RequestUri.AbsoluteUri=="https://playmcp.kakao.com/api/v1/auths/otts:exchange" && body.Count==1 && (string)body["tokenValue"]==token,"PlayMCP transmitted the prompt or used its instructions");
             return new { accessToken=new { tokenValue="synthetic-access" },refreshToken=new { tokenValue="synthetic-refresh" } };
         });
-        using(var client=new LegacyMcp.MateClient(folder,fake)) await client.Connect(prompt);
+        fake.Calls.Enqueue((r,b)=>new { id=1,result=new { protocolVersion="2025-06-18" } });
+        fake.Calls.Enqueue((r,b)=>new { });
+        fake.Calls.Enqueue((r,b)=>new { id=3,result=new { tools=new[]{new { name="TodoMate_loadGoals" },new { name="TodoMate_loadTodoItemsByDateRange" }} } });
+        using(var client=new LegacyMcp.MateClient(folder,fake)) {
+            await client.Connect(prompt); await client.Tools();
+            Check(client.Profile.Length==32,"No separate PlayMCP cache identity");
+        }
         string stored=Encoding.UTF8.GetString(System.Security.Cryptography.ProtectedData.Unprotect(File.ReadAllBytes(Path.Combine(folder,"playmcp-token.bin")),null,System.Security.Cryptography.DataProtectionScope.CurrentUser));
         Check(fake.Calls.Count==0 && !stored.Contains(token) && stored.Contains("synthetic-access"),"PlayMCP saved the one-time key or did not exchange it");
     }
@@ -124,6 +136,12 @@ static class ClientSelfTest {
         rejected=false; try { await wrong.Range(day,day,quota); } catch(InvalidOperationException) { rejected=true; }
         Check(rejected,"Another MCP account was accepted");
         Seed(folder); var fake=new Fake();
+            fake.Calls.Enqueue((r,b)=>new HttpResponseMessage(HttpStatusCode.Forbidden) { Content=new StringContent(Json.Serialize(new[]{new { error=new { status="PERMISSION_DENIED" } }})) });
+            using(var client=new MateClient(folder,fake,"test-key")) {
+                try { await client.LoadGoals(); throw new Exception("Denied read reported success"); }
+                catch(FirebaseError error) { Check(error.Firestore && error.Code=="PERMISSION_DENIED" && client.Connected,"Permission error lost login or stage"); }
+            }
+            fake=new Fake();
         var goalDocument=new D {
             {"name","projects/mate-914f3/databases/(default)/documents/Goal/verified"},
             {"fields",new D { {"userID",V("owner")},{"title",V("카테고리")} }}

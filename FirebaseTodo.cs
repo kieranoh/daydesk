@@ -97,11 +97,11 @@ sealed class FirebaseLogin : Form {
         login.Click+=async delegate {
             if(verified) { Close(); return; }
             if(working) return; working=true; login.Enabled=email.Enabled=password.Enabled=false; status.Text="계정 연결 및 본인 할 일 조회 중…";
-            string secret=password.Text; password.Clear();
+            bool authenticated=false; string secret=password.Text; password.Clear();
             try {
                 using(var client=new MateClient(MateClient.Folder)) {
                     using(await TodoSnapshots.Enter()) {
-                        await client.Login(email.Text,secret); secret=null; TodoSnapshots.AccountKey=client.AccountKey;
+                        await client.Login(email.Text,secret); authenticated=true; secret=null; TodoSnapshots.AccountKey=client.AccountKey;
                         DateTime day=DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(9)).Date,lo=MateClient.PeriodStart(day,true),hi=MateClient.PeriodEnd(day,true);
                         var data=await client.LoadRange(lo,hi); TodoSnapshots.SaveMonth(data,day,lo,hi);
                         status.Text="연결 완료 · 이번 달 할 일 "+data.Todos.Count+"개 · 카테고리 "+data.Goals.Count+"개\n이 창을 닫으셔도 위젯과 CLI에서 계속 사용하실 수 있습니다.";
@@ -110,7 +110,7 @@ sealed class FirebaseLogin : Form {
                     }
                 }
                 verified=true; login.Text="닫기"; login.Enabled=true; email.Enabled=password.Enabled=false;
-            } catch(Exception error) { status.Text=error.Message; login.Enabled=email.Enabled=password.Enabled=true; }
+            } catch(Exception error) { status.Text=(authenticated ? "로그인 완료 · 조회 또는 저장 실패. " : "")+error.Message; login.Enabled=email.Enabled=password.Enabled=true; }
             finally { secret=null; working=false; }
         };
     }

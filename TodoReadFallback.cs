@@ -25,11 +25,12 @@ sealed class TodoReadFallback {
         McpRange=async delegate(DateTime start,DateTime end) {
             using(var client=LegacyClient()) {
                 var result=await client.LoadRange(start,end);
-                return new WeekData { Goals=result.Goals.Select(g=>new Goal { Id=g.Id,Title=g.Title }).ToList(),
-                    Todos=result.Todos.Select(t=>new Todo { Id=t.Id,Content=t.Content,Category=t.Category,GoalId=t.GoalId,Date=t.Date,Done=t.Done,Reminder=t.Reminder }).ToList() };
+                return FromMcp(result);
             }
         };
     }
+    internal static WeekData FromMcp(LegacyMcp.WeekData result) { return new WeekData { Goals=result.Goals.Select(g=>new Goal { Id=g.Id,Title=g.Title }).ToList(),
+                    Todos=result.Todos.Select(t=>new Todo { Id=t.Id,Content=t.Content,Category=t.Category,GoalId=t.GoalId,Date=t.Date,Done=t.Done,Reminder=t.Reminder }).ToList() }; }
     static LegacyMcp.MateClient LegacyClient() {
         var client=new LegacyMcp.MateClient(AppPaths.McpFolder);
         if(!client.Connected) { client.Dispose(); throw new InvalidOperationException("MCP 보조 계정 연결이 없습니다. 기존 Todo Mate 위젯에서 PlayMCP 연결을 확인해 주세요."); }

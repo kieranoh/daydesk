@@ -1,4 +1,4 @@
-#define AppVersion "1.5.2"
+#define AppVersion "1.6.0"
 #define Payload "..\build\bundle"
 
 [Setup]
@@ -27,7 +27,7 @@ ChangesEnvironment=yes
 CloseApplications=yes
 RestartApplications=no
 AppMutex=Local\TimeTreeDesktopWidgetNative
-VersionInfoVersion=1.5.2.0
+VersionInfoVersion=1.6.0.0
 UninstallDisplayName=Daydesk · TimeTree + Todo Mate
 
 [Languages]
@@ -45,13 +45,18 @@ Source: "{#Payload}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs cr
 [Icons]
 Name: "{group}\Daydesk"; Filename: "{app}\TimeTreeWidget.exe"; WorkingDir: "{app}"
 Name: "{group}\Daydesk 제거"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\Daydesk"; Filename: "{app}\TimeTreeWidget.exe"; WorkingDir: "{app}"; Tasks: desktopicon
-Name: "{userstartup}\TimeTree Calendar"; Filename: "{app}\TimeTreeWidget.exe"; WorkingDir: "{app}"; Tasks: autostart
+Name: "{autodesktop}\Daydesk"; Filename: "{app}\TimeTreeWidget.exe"; WorkingDir: "{app}"; Tasks: desktopicon; Check: NotAutoUpdate
+Name: "{userstartup}\TimeTree Calendar"; Filename: "{app}\TimeTreeWidget.exe"; WorkingDir: "{app}"; Tasks: autostart; Check: NotAutoUpdate
 
 [Run]
 Filename: "{app}\TimeTreeWidget.exe"; Description: "Daydesk 실행 및 계정 연결"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent
 
 [Code]
+function NotAutoUpdate(): Boolean;
+begin
+  Result := ExpandConstant('{param:DAYDESKUPDATE|0}') <> '1';
+end;
+
 function InitializeSetup(): Boolean;
 var Release: Cardinal;
 begin
@@ -62,7 +67,7 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var OldPath, AppPath: String;
 begin
-  if (CurStep = ssPostInstall) and WizardIsTaskSelected('addtopath') then begin
+  if (CurStep = ssPostInstall) and NotAutoUpdate() and WizardIsTaskSelected('addtopath') then begin
     AppPath := ExpandConstant('{app}');
     RegQueryStringValue(HKCU, 'Environment', 'Path', OldPath);
     if Pos(';' + Lowercase(AppPath) + ';', ';' + Lowercase(OldPath) + ';') = 0 then

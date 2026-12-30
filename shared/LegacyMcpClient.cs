@@ -45,6 +45,7 @@ sealed class MateClient : IDisposable
     string protocolVersion = "2025-06-18";
     int requestId;
     public bool Connected { get { return tokens != null; } }
+    public string Profile { get { return Connected && tokens.ContainsKey("profile") ? Convert.ToString(tokens["profile"]) : ""; } }
 
     public MateClient(string folder, HttpMessageHandler handler = null)
     {
@@ -71,7 +72,7 @@ sealed class MateClient : IDisposable
     public static string ExtractOneTimeToken(string input)
     {
         if (input == null || input.Length > 65536) throw new InvalidOperationException("PlayMCP 일회용 키 또는 연결 프롬프트를 붙여 넣어 주세요.");
-        var matches = Regex.Matches(input, "(?<![A-Za-z0-9_])[\"'`*]*(?:oneTimeToken|one[_-]time[_-]token|OTT)[\"'`*]*\\s*[:=：]\\s*[\"'`*]*([A-Za-z0-9._~+/=-]+)", RegexOptions.IgnoreCase);
+        var matches = Regex.Matches(input, "(?<![A-Za-z0-9_])[\"'`*]*(?:oneTimeToken|one[_-]time[_-]token|tokenValue|OTT)[\"'`*]*\\s*[:=：]\\s*[\"'`*]*([A-Za-z0-9._~+/=-]+)", RegexOptions.IgnoreCase);
         var candidates = matches.Cast<Match>().Select(m=>m.Groups[1].Value).Distinct(StringComparer.Ordinal).ToArray();
         if (candidates.Length > 1) throw new InvalidOperationException("서로 다른 일회용 키가 여러 개 있습니다. 새 연결 프롬프트 하나만 붙여 넣어 주세요.");
         string value = candidates.Length == 1 ? candidates[0] : input.Trim().Trim('"','\'','`','*');
@@ -93,6 +94,7 @@ sealed class MateClient : IDisposable
             var next = new Dictionary<string, object> { { "access_token", access["tokenValue"] }, { "refresh_token", refresh["tokenValue"] } };
             if (string.IsNullOrWhiteSpace(Convert.ToString(next["access_token"])) || string.IsNullOrWhiteSpace(Convert.ToString(next["refresh_token"])))
                 throw new InvalidOperationException("연결 응답에 인증 정보가 없습니다.");
+            next["profile"] = Guid.NewGuid().ToString("N");
             tokens = next;
             sessionId = loadTool = updateTool = rangeTool = goalsTool = null;
             SaveTokens();
@@ -205,7 +207,7 @@ sealed class MateClient : IDisposable
 
     async Task Initialize()
     {
-        if (loadTool != null && updateTool != null && rangeTool != null && goalsTool != null) return;
+        if (rangeTool != null && goalsTool != null) return;
         await Rpc("initialize", new { protocolVersion = "2025-06-18", capabilities = new { }, clientInfo = new { name = "todo-mate-desktop-widget", version = "0.2.0" } });
         await Rpc("notifications/initialized", new { }, true);
         var names = new List<string>();
@@ -224,23 +226,25 @@ sealed class MateClient : IDisposable
             cursor = result.ContainsKey("nextCursor") ? Convert.ToString(result["nextCursor"]) : null;
             if (cursor != null && !seen.Add(cursor)) throw new InvalidOperationException("도구 목록의 페이지 정보가 올바르지 않습니다.");
         } while (!string.IsNullOrEmpty(cursor));
-        loadTool = FindTool(names, "loadTodoItems");
-        updateTool = FindTool(names, "updateTodoItem");
+        loadTool = FindTool(names, "loadTodoItems", false);
+        updateTool = FindTool(names, "updateTodoItem", false);
         rangeTool = FindTool(names, "loadTodoItemsByDateRange");
         goalsTool = FindTool(names, "loadGoals");
-        addTool = FindTool(names, "addTodoItem");
-        reminderTool = FindTool(names, "updateTodoItemRemindAt");
+        addTool = FindTool(names, "addTodoItem", false);
+        reminderTool = FindTool(names, "updateTodoItemRemindAt", false);
     }
 
-    static string FindTool(List<string> names, string method)
+    static string FindTool(List<string> names, string method, bool required=true)
     {
         var matches = names.Where(n => n == method || (n.IndexOf("TodoMate", StringComparison.OrdinalIgnoreCase) >= 0 && n.EndsWith(method, StringComparison.Ordinal))).ToList();
+        if (!required && matches.Count != 1) return null;
         if (matches.Count != 1) throw new InvalidOperationException("PlayMCP 도구함에 ‘투두메이트’를 추가하고 계정 연결을 완료해 주세요.");
         return matches[0];
     }
 
     async Task<object> Call(string name, object arguments)
     {
+        if (string.IsNullOrEmpty(name)) throw new InvalidOperationException("해당 도구가 연결되지 않았습니다.");
         var result = await Rpc("tools/call", new { name = name, arguments = arguments });
         if (result.ContainsKey("isError") && result["isError"] is bool && (bool)result["isError"])
             throw new InvalidOperationException("Todo Mate 요청을 처리하지 못했습니다. PlayMCP에서 계정 연결과 프리미엄 필요 여부를 확인해 주세요.");

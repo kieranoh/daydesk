@@ -35,6 +35,19 @@ sealed class TodoPanel : UserControl, IDisposable {
     readonly HashSet<string> hidden=new HashSet<string>();
     readonly string[] palette={"#BCA5F3","#56C4EC","#54CEC6","#F4BB80","#F292BC","#90B5F5","#C9AAE0","#B0CF86"};
     MateClient client;
+    internal bool Reading { get { return busy; } }
+    internal bool McpOnly;
+    string mcpProfile="";
+    internal void SetMcpMode(bool enabled,bool reload=true) {
+        string profile="";
+        if(enabled) using(var mcp=new LegacyMcp.MateClient(AppPaths.McpFolder)) profile=mcp.Profile;
+        McpOnly=enabled && profile!="";
+        mcpProfile=profile;
+        data=null; dataSignature=""; loadedStart=loadedEnd=default(DateTime);
+        CheckAccount(); TryCached(); Render();
+        if(McpOnly || client.Connected) timer.Start(); else timer.Stop();
+        if(reload && !Current) Refresh();
+    }
     WeekData data;
     DateTime selected, loadedStart, loadedEnd, syncedAt, nextSync;
     string dataSignature="";
@@ -78,7 +91,7 @@ sealed class TodoPanel : UserControl, IDisposable {
         timer.Tick+=delegate { if(syncMinutes>0 && DateTime.UtcNow>=nextSync) Refresh(); };
         if(connect) Loaded+=async delegate {
             if(disposed) return;
-            try { CheckAccount(); TryCached(); Render(); if(client.Connected) { await Reload(false); timer.Start(); } else { status.Text="계정 연결을 누르거나 daydesk todo login을 실행해 주세요."; } }
+            try { CheckAccount(); TryCached(); Render(); if(McpOnly || client.Connected) { await Reload(false); timer.Start(); } else { status.Text="계정 연결을 누르거나 daydesk todo login을 실행해 주세요."; } }
             catch { status.Text="Todo Mate 계정 연결 정보를 읽지 못했습니다."; }
         };
         if(!connect) status.Text="디자인 검증용 샘플 할 일";
@@ -114,11 +127,12 @@ sealed class TodoPanel : UserControl, IDisposable {
         var saved=TodoSnapshots.Read(selected); if(saved==null) return false;
         ApplyData(saved.Data,saved.Start,saved.End); syncedAt=saved.Updated;
         nextSync=syncedAt.AddMinutes(Math.Max(1,syncMinutes));
-        status.Text=saved.Data.Source=="mcp" ? "MCP 보조 조회" : ""; return true;
+        status.Text=McpOnly ? "PlayMCP · 조회 전용" : saved.Data.Source=="mcp" ? "MCP 보조 조회" : ""; return true;
     }
-    internal void ReloadCached() { if(inlineInput!=null) { pending=true; return; } if(connect) CheckAccount(); TryCached(); Render(); }
+    internal void ReloadCached() { if(inlineInput!=null) { pending=true; return; } if(connect) { CheckAccount(); if(McpOnly || client.Connected) timer.Start(); } TryCached(); Render(); }
     void CheckAccount() {
-        if(client!=null && client.Connected) return;
+        if(McpOnly) { TodoSnapshots.AccountKey="playmcp-"+mcpProfile; return; }
+        if(client!=null && client.Connected && TodoSnapshots.AccountKey==client.AccountKey) return;
         if(client!=null) client.Dispose();
         client=new MateClient(MateClient.Folder);
         if(TodoSnapshots.AccountKey!=client.AccountKey) { data=null; dataSignature=""; loadedStart=loadedEnd=default(DateTime); }
@@ -164,14 +178,22 @@ sealed class TodoPanel : UserControl, IDisposable {
         if(inlineInput!=null) { pending=true; pendingForce|=force; return; }
         if(!force && TryCached()) return;
         nextSync=DateTime.UtcNow.AddMinutes(Math.Max(1,syncMinutes));
-        if(disposed || client==null || !client.Connected) { status.Text="계정 연결을 누르거나 daydesk todo login을 실행해 주세요."; return; }
+        if(disposed || client==null || (!McpOnly && !client.Connected)) { status.Text="계정 연결을 누르거나 daydesk todo login을 실행해 주세요."; return; }
         if(busy) { pending=true; pendingForce|=force; return; }
         busy=true; status.Text="할 일 동기화 중…"; DateTime requested=selected;
         DateTime start=MateClient.PeriodStart(requested,true),end=MateClient.PeriodEnd(requested,true);
         try {
           using(await TodoSnapshots.Enter()) {
             if(disposed) return;
-            var updated=await client.LoadRange(start,end);
+            WeekData updated;
+            if(McpOnly) {
+                using(var mcp=new LegacyMcp.MateClient(AppPaths.McpFolder)) {
+                    if(mcp.Profile!=mcpProfile) throw new InvalidOperationException("PlayMCP 계정을 다시 연결해 주세요.");
+                    var result=await mcp.LoadRange(start,end);
+                    updated=TodoReadFallback.FromMcp(result);
+                    updated.Source="mcp"; updated.Notice="PlayMCP · 조회 전용";
+                }
+            } else updated=await client.LoadRange(start,end);
             if(!disposed) {
                 TodoSnapshots.SaveMonth(updated,requested,start,end);
                 if(selected>=start && selected<=end) ApplyData(updated,start,end);
@@ -182,7 +204,7 @@ sealed class TodoPanel : UserControl, IDisposable {
         finally { busy=false; }
         if(!disposed && (pending || selected<start || selected>end)) { bool again=pendingForce; pending=pendingForce=false; await Reload(again); }
     }
-    void Render() { loginButton.Visibility=connect && (client==null || !client.Connected) ? Visibility.Visible : Visibility.Collapsed; addButton.IsEnabled=Current && client!=null && client.Connected; RenderCategories(); RenderWeek(); RenderList(); }
+    void Render() { loginButton.Visibility=connect && !McpOnly && (client==null || !client.Connected) ? Visibility.Visible : Visibility.Collapsed; addButton.IsEnabled=!McpOnly && Current && client!=null && client.Connected; RenderCategories(); RenderWeek(); RenderList(); }
     void RenderCategories() {
         categories.Children.Clear();
         categories.Visibility=data!=null && data.Goals.Count>0 ? Visibility.Visible : Visibility.Collapsed;
@@ -234,26 +256,26 @@ sealed class TodoPanel : UserControl, IDisposable {
     }
     void RenderList() {
         double offset=scroll.VerticalOffset; list.Children.Clear();
-        if(!Current) { var message=Theme.Text(data==null ? "할 일을 불러오고 있습니다." : "선택한 기간의 할 일을 불러오고 있습니다.",12); message.TextWrapping=TextWrapping.Wrap; list.Children.Add(message); return; }
+        if(!Current) { var message=Theme.Text(!busy ? "새로고침 또는 계정 연결을 확인해 주세요." : data==null ? "할 일을 불러오고 있습니다." : "선택한 기간의 할 일을 불러오고 있습니다.",12); message.TextWrapping=TextWrapping.Wrap; list.Children.Add(message); return; }
         var items=VisibleTodos;
         var groups=ListedCategories.ToList();
         if(HasInlineEditor && groups.All(g=>g.Id!=inlineGoal.Id)) groups.Add(inlineGoal);
         foreach(var goal in groups) {
             var target=goal; var heading=new DockPanel { Margin=new Thickness(0,10,0,6) };
-            var add=Theme.Button("+",delegate { BeginInline(null,target); },goal.Title+"에 할 일 추가"); add.Background=Brushes.Transparent; add.IsEnabled=client!=null && client.Connected; DockPanel.SetDock(add,Dock.Right); heading.Children.Add(add);
+            var add=Theme.Button("+",delegate { BeginInline(null,target); },goal.Title+"에 할 일 추가"); add.Background=Brushes.Transparent; add.IsEnabled=client!=null && client.Connected; DockPanel.SetDock(add,Dock.Right); if(!McpOnly) heading.Children.Add(add);
             var title=new TextBlock { Text=string.IsNullOrWhiteSpace(goal.Title) ? "기본" : goal.Title, Foreground=Theme.Brush("#13272C"), FontSize=12, FontWeight=FontWeights.SemiBold, TextTrimming=TextTrimming.CharacterEllipsis };
             heading.Children.Add(new Border { Child=title, Background=ColorFor(goal.Id), CornerRadius=new CornerRadius(12),Padding=new Thickness(10,5,10,5),VerticalAlignment=VerticalAlignment.Center }); list.Children.Add(heading);
             foreach(var todo in items.Where(t=>t.GoalId==goal.Id)) {
                 bool editing=HasInlineEditor && inlineTodo!=null && inlineTodo.Id==todo.Id;
                 var targetTodo=todo; var row=new DockPanel { Margin=new Thickness(0,0,0,4) };
-                Button edit=null; edit=Theme.Button("···",delegate { ShowActions(targetTodo,target,edit); },todo.Content+" 작업"); edit.Background=Brushes.Transparent; edit.Padding=new Thickness(4); DockPanel.SetDock(edit,Dock.Right); row.Children.Add(edit);
-                var done=new CheckBox { IsChecked=todo.Done, VerticalAlignment=VerticalAlignment.Top,Margin=new Thickness(0,2,6,0),IsEnabled=client!=null };
+                Button edit=null; edit=Theme.Button("···",delegate { ShowActions(targetTodo,target,edit); },todo.Content+" 작업"); edit.Background=Brushes.Transparent; edit.Padding=new Thickness(4); DockPanel.SetDock(edit,Dock.Right); if(!McpOnly) row.Children.Add(edit);
+                var done=new CheckBox { IsChecked=todo.Done, VerticalAlignment=VerticalAlignment.Top,Margin=new Thickness(0,2,6,0),IsEnabled=!McpOnly && client!=null };
                 AutomationProperties.SetName(done,todo.Content+" 완료 상태");
                 done.Click+=async delegate { bool desired=done.IsChecked==true; done.IsChecked=targetTodo.Done; await SetDone(targetTodo,desired); };
                 DockPanel.SetDock(done,Dock.Left); row.Children.Add(done);
                 if(editing) { edit.IsHitTestVisible=done.IsHitTestVisible=false; edit.Focusable=done.Focusable=false; row.Children.Add(inlineEditor); list.Children.Add(row); continue; }
                 var content=Theme.Text(todo.Content,13); content.TextWrapping=TextWrapping.Wrap; content.Margin=new Thickness(0,4,0,4); if(todo.Done) content.TextDecorations=TextDecorations.Strikethrough;
-                content.Focusable=true; content.ToolTip="더블클릭 또는 F2로 내용 수정";
+                content.Focusable=!McpOnly; content.ToolTip=McpOnly ? "PlayMCP 조회 전용" : "더블클릭 또는 F2로 내용 수정";
                 content.MouseLeftButtonDown+=delegate(object sender,MouseButtonEventArgs e) { if(e.ClickCount==2) { BeginInline(targetTodo,target); e.Handled=true; } };
                 content.KeyDown+=delegate(object sender,KeyEventArgs e) { if(e.Key==Key.F2 || e.Key==Key.Enter) { BeginInline(targetTodo,target); e.Handled=true; } };
                 row.Children.Add(content); list.Children.Add(row);
@@ -289,7 +311,7 @@ sealed class TodoPanel : UserControl, IDisposable {
         item.Template=template; return item;
     }
     void ChooseCategory() {
-        if(!Current || busy || client==null) return;
+        if(McpOnly || !Current || busy || client==null) return;
         var menu=ActionMenu(addButton);
         foreach(var goal in data.Goals) {
             var target=goal; var item=ActionItem(string.IsNullOrWhiteSpace(goal.Title) ? "기본" : goal.Title);
@@ -323,7 +345,7 @@ sealed class TodoPanel : UserControl, IDisposable {
         }));
     }
     internal void BeginInline(Todo todo,Goal goal) {
-        if(busy || disposed || client==null || !client.Connected || !Current) return;
+        if(McpOnly || busy || disposed || client==null || !client.Connected || !Current) return;
         if(inlineInput!=null) { InlineFocus(true); status.Text="작성 중인 내용을 저장하거나 취소해 주세요."; return; }
         inlineTodo=todo; inlineGoal=goal; inlineDate=selected; inlineUncertain=false; timer.Stop();
         inlineInput=new TextBox { Text=todo==null ? "" : todo.Content,FontSize=13,MinLines=1,MaxLines=3,AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
@@ -404,7 +426,7 @@ sealed class TodoPanel : UserControl, IDisposable {
         if(pending && !disposed) { bool force=pendingForce; pending=pendingForce=false; await Reload(force); }
     }
     async Task Delete(Todo todo) {
-        if(busy || client==null || disposed) return;
+        if(McpOnly || busy || client==null || disposed) return;
         if(Forms.MessageBox.Show("이 할 일을 Todo Mate에서도 삭제하시겠습니까?\n\n"+todo.Content,"할 일 삭제",Forms.MessageBoxButtons.YesNo,Forms.MessageBoxIcon.Question,Forms.MessageBoxDefaultButton.Button2)!=Forms.DialogResult.Yes) return;
         busy=mutating=true; list.IsEnabled=false;
         try {
@@ -422,7 +444,7 @@ sealed class TodoPanel : UserControl, IDisposable {
         refreshAfterBrowser=false; Refresh();
     }
     async Task SetDone(Todo todo,bool value) {
-        if(busy || client==null || disposed) return;
+        if(McpOnly || busy || client==null || disposed) return;
         busy=mutating=true; list.IsEnabled=false; status.Text="완료 상태 저장 중…";
         try {
           using(await TodoSnapshots.Enter()) {

@@ -39,7 +39,7 @@ TimeTree는 기본으로 기준 월의 앞뒤 6개월을 포함한 13개월을 �
 
 **Windows 10 1809 이상 또는 Windows 11의 x64 환경**을 대상으로 합니다. .NET Framework 4.6.2 이상이 필요합니다.
 
-1. [Releases](https://github.com/kieranoh/daydesk/releases/latest)에서 `Daydesk-Setup-1.5.2-x64.exe`를 받습니다.
+1. [Releases](https://github.com/kieranoh/daydesk/releases/latest)에서 `Daydesk-Setup-1.6.0-x64.exe`를 받습니다.
 2. 설치 경로를 선택합니다.
 3. 바탕화면 바로가기, Windows 로그인 시 자동 실행, CLI를 PATH에 추가할지 선택합니다.
 4. 설치를 마치고 Daydesk를 실행합니다.
@@ -47,10 +47,15 @@ TimeTree는 기본으로 기준 월의 앞뒤 6개월을 포함한 13개월을 �
 설치파일은 전자서명되어 있지 않습니다. 같은 릴리스의 `.sha256` 파일로 다운로드한 파일을 확인할 수 있습니다.
 
 ```powershell
-Get-FileHash .\Daydesk-Setup-1.5.2-x64.exe -Algorithm SHA256
+Get-FileHash .\Daydesk-Setup-1.6.0-x64.exe -Algorithm SHA256
 ```
 
 ### 업데이트
+
+- 설치판은 실행 약 1분 뒤부터 6시간마다 GitHub 정식 릴리스를 확인합니다. 새 설치파일의 SHA-256을 확인하고 편집·설정·저장이 끝난 비활성 상태에서 업데이트 후 다시 실행합니다. 설정 → 화면 설정에서 끌 수 있습니다. 1.5.2 이하에서는 이번에 한 번 직접 설치해 주세요.
+- Todo Mate 인증 오류와 Firestore 데이터 접근 오류를 구분합니다. 로그인 후 데이터 요청에서 403이 나오면 서버가 접근을 거부한 상태입니다.
+- 설정 → 계정 연결에서 PlayMCP 연결 프롬프트를 붙여넣고 연결한 뒤 ‘PlayMCP 조회 전용’을 켤 수 있습니다. 위젯에서만 적용되며 Firebase와 별도의 캐시를 사용합니다. 할 일 변경은 Firebase 연결과 데이터 접근 권한이 필요합니다.
+
 
 같은 PC와 Windows 계정에서 새 설치파일을 실행해 덮어 설치하세요. 계정 정보·설정·캐시는 설치 폴더 바깥에 저장하므로 일반 업데이트에서 유지됩니다. 다른 PC에서는 다시 로그인해야 합니다.
 
@@ -75,7 +80,7 @@ Todo Mate가 사용하는 Firebase에 본인 계정으로 연결합니다. 사�
 
 ### PlayMCP 보조 연결 — 선택
 
-평소에는 Firebase를 사용합니다. Firebase의 조회 요청이 `429 RESOURCE_EXHAUSTED`로 제한될 때만 PlayMCP 보조 조회를 사용합니다. 인증 오류나 권한 오류를 보조 연결로 우회하지 않으며, 추가·수정·삭제·완료는 Firebase로 처리합니다.
+평소에는 Firebase를 사용합니다. Firebase의 조회 요청이 `429 RESOURCE_EXHAUSTED`로 제한될 때만 PlayMCP 보조 조회를 사용합니다. 자동 전환은 인증 오류나 권한 오류에는 적용되지 않으며, 추가·수정·삭제·완료는 Firebase로 처리합니다.
 
 1. 앱에서 **PlayMCP 열기**를 누르고 카카오 계정으로 로그인합니다.
 2. **투두메이트**를 찾아 도구함에 추가하고 위젯과 같은 Todo Mate 계정으로 인증합니다.
@@ -214,7 +219,7 @@ TimeTree 계정 연결도 앱의 설정에서 진행합니다. 개인 Codex 설�
 powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build_release.ps1
 ```
 
-빌드 도구는 공식 배포처에서 Python·Node 런타임과 Inno Setup을 받아 `build/`에 준비합니다. 생성되는 파일은 `dist/Daydesk-Setup-1.5.2-x64.exe`입니다. 빌드 전에 커밋된 기본 설정을 사용하며 빌드한 사람의 로그인 정보나 일정 캐시는 복사하지 않습니다.
+빌드 도구는 공식 배포처에서 Python·Node 런타임과 Inno Setup을 받아 `build/`에 준비합니다. 생성되는 파일은 `dist/Daydesk-Setup-1.6.0-x64.exe`입니다. 빌드 전에 커밋된 기본 설정을 사용하며 빌드한 사람의 로그인 정보나 일정 캐시는 복사하지 않습니다.
 
 <details>
 <summary>코드 구성과 테스트</summary>

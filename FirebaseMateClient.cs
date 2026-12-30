@@ -18,7 +18,7 @@ sealed class Goal { public string Id,Title; }
 sealed class WeekData { public List<Todo> Todos; public List<Goal> Goals; public string Source,Notice; }
 sealed class FirebaseError : Exception {
     internal int Status; internal string Code; internal bool Firestore;
-    internal FirebaseError(int status,string code,bool firestore=true) : base("Todo Mate 연결 오류 ("+status+", "+code+"). 로그인 상태와 네트워크를 확인해 주세요.") { Status=status; Code=code; Firestore=firestore; }
+    internal FirebaseError(int status,string code,bool firestore=true) : base((firestore ? "Todo Mate 데이터 요청" : "Todo Mate 인증")+" 오류 ("+status+", "+code+"). "+(firestore && status==403 ? "서버가 데이터 접근을 거부했습니다." : "로그인 상태와 네트워크를 확인해 주세요.")) { Status=status; Code=code; Firestore=firestore; }
 }
 sealed class MateClient : IDisposable {
     internal const string Database="https://firestore.googleapis.com/v1/projects/mate-914f3/databases/(default)/documents";
@@ -97,8 +97,10 @@ sealed class MateClient : IDisposable {
                 string body=await response.Content.ReadAsStringAsync(); object decoded=null;
                 if(body.Length>0) { try { decoded=json.DeserializeObject(body); } catch { if(response.IsSuccessStatusCode) throw new InvalidOperationException("서버 응답을 읽지 못했습니다. 새로고침으로 반영 여부를 확인해 주세요."); } }
                 if(!response.IsSuccessStatusCode) {
-                    string code="REQUEST_FAILED"; var root=decoded as D; object e;
+                    string code="REQUEST_FAILED"; var rows=decoded as object[];
+                    var root=(rows!=null && rows.Length>0 ? rows[0] : decoded) as D; object e;
                     if(root!=null && root.TryGetValue("error",out e) && e is D) { code=Str((D)e,"status"); if(code=="") code=Str((D)e,"message").Split(' ')[0]; }
+                    if(!System.Text.RegularExpressions.Regex.IsMatch(code,@"\A[A-Z_0-9]{2,64}\z")) code="REQUEST_FAILED";
                     throw new FirebaseError((int)response.StatusCode,code,url.StartsWith(Database,StringComparison.Ordinal));
                 }
                 return decoded;

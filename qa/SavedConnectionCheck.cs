@@ -31,6 +31,14 @@ static class SavedConnectionCheck {
                 var window=new Window { Content=panel,Left=-30000,Top=-30000,Width=400,Height=500,ShowActivated=false }; window.Show();
                 var frame=new DispatcherFrame(); Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>frame.Continue=false)); Dispatcher.PushFrame(frame);
                 Check(login.Visibility==Visibility.Collapsed && add.IsEnabled,"Saved account was not retained after Loaded or reopen");
+                var mode=panelType.GetMethod("SetMcpMode",BindingFlags.Instance|BindingFlags.NonPublic);
+                string mcp=Path.Combine(profile,"mcp"); Directory.CreateDirectory(mcp);
+                File.WriteAllBytes(Path.Combine(mcp,"playmcp-token.bin"),System.Security.Cryptography.ProtectedData.Protect(System.Text.Encoding.UTF8.GetBytes(json.Serialize(new { profile="fixture",access_token="fake",refresh_token="fake" })),null,System.Security.Cryptography.DataProtectionScope.CurrentUser));
+                mode.Invoke(panel,new object[]{true,false});
+                var visible=panelType.GetProperty("VisibleTodos",BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public);
+                Check(!add.IsEnabled && ((System.Collections.IList)visible.GetValue(panel,null)).Count==0,"MCP mode retained Firebase data or edits");
+                mode.Invoke(panel,new object[]{false,false});
+                Check(add.IsEnabled && ((System.Collections.IList)visible.GetValue(panel,null)).Count==1,"Switching back lost Firebase data");
                 ((IDisposable)panel).Dispose(); window.Close();
             }
             File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"saved-connection-result.json"),"{\"passed\":true,\"beforeFirstPaint\":true,\"afterLoaded\":true,\"reopenedWithoutLogin\":true}");

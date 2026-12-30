@@ -290,7 +290,7 @@ public partial class CalendarWindow : Window {
         todoPanel=new TodoPanel(selected,SelectFromTodo,connect); side.Child=todoPanel;
         sideArea.Children.Add(todoPanel.HeaderControls);
         todoPanel.ConnectRequested=delegate { ShowSettings(true); };
-        todoPanel.SetSyncMinutes(syncMinutes);
+        todoPanel.SetSyncMinutes(syncMinutes); if(connect && B(prefs,"playmcp_only")) todoPanel.SetMcpMode(true,false);
         var categoryControls=new ScrollViewer { Content=todoPanel.CategoryControls,MaxHeight=94,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Margin=new Thickness(12,0,0,0),VerticalAlignment=VerticalAlignment.Center };
         var todoOptions=new StackPanel { Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Center };
         todoOptions.Children.Add(todoSwitch); todoOptions.Children.Add(categoryControls); Grid.SetColumn(todoOptions,2); nav.Children.Add(todoOptions);
@@ -304,7 +304,7 @@ public partial class CalendarWindow : Window {
         var web=Btn("TimeTree 열기 ↗",delegate { Process.Start("https://timetreeapp.com/calendars"); }); DockPanel.SetDock(web,Dock.Right); footer.Children.Add(web); footer.Children.Add(status);
         saveDelay.Tick += delegate { saveDelay.Stop(); Save(); };
         LocationChanged += delegate { ScheduleSave(); }; SizeChanged += delegate { ScheduleSave(); };
-        autosync.Tick += delegate { if(FollowToday(Today())) Refresh(); if(syncMinutes>0 && DateTime.UtcNow>=nextSync && !loading) Refresh(true); };
+        autosync.Tick += delegate { CheckUpdate(); if(closing) return; if(FollowToday(Today())) Refresh(); if(syncMinutes>0 && DateTime.UtcNow>=nextSync && !loading) Refresh(true); };
         KeyDown += delegate(object sender,KeyEventArgs e) { if(e.Key==Key.F5) { Refresh(true); todoPanel.Refresh(); } if(Keyboard.Modifiers==ModifierKeys.Control && e.Key==Key.D0) { SetTransparency(0); ScheduleSave(); } };
         Closing += delegate(object sender,System.ComponentModel.CancelEventArgs e) {
             if(!CanClose()) { e.Cancel=true; status.Text="할 일 저장을 마친 뒤 종료해 주세요."; }
@@ -732,6 +732,11 @@ public partial class CalendarWindow : Window {
         stack.Children.Add(new TextBlock { Text="다른 프로그램 뒤에 표시합니다. 상단 토글로도 켜고 끌 수 있습니다.",TextWrapping=TextWrapping.Wrap,FontSize=12,Foreground=Brush("#C3D3E0"),Margin=new Thickness(0,0,0,16) });
         var startup=new CheckBox { Content="Windows 로그인 시 자동 실행",Margin=new Thickness(0,0,0,18) }; stack.Children.Add(startup);
         var startupLoad=LoadStartup(startup,notice);
+        if(AppPaths.Packaged && AppPaths.InstanceSuffix=="") {
+            var updates=new CheckBox { Content="자동 업데이트 · 사용하지 않을 때 설치 후 재시작", IsChecked=AutoUpdate, Margin=new Thickness(0,0,0,16) };
+            updates.Click+=delegate { prefs["disable_updates"]=updates.IsChecked!=true; Save(); if(AutoUpdate) { nextUpdate=DateTime.UtcNow; CheckUpdate(); } };
+            stack.Children.Add(updates);
+        }
         startup.Click+=async delegate { bool desired=startup.IsChecked==true; startup.IsEnabled=false; try { await Task.Run(()=>StartupState(desired ? "on" : "off")); } catch(Exception error) { startup.IsChecked=!desired; notice.Text=error.Message; } finally { startup.IsEnabled=true; } };
         stack.Children.Add(Text("동기화",16,true));
         var syncOptions=new StackPanel { Orientation=Orientation.Horizontal,Margin=new Thickness(0,8,0,6) }; stack.Children.Add(syncOptions);
@@ -784,7 +789,7 @@ public partial class CalendarWindow : Window {
         SnapshotStore.Root=Path.Combine(Path.GetTempPath(),"daydesk-cache-selftest-"+Guid.NewGuid().ToString("N"));
         SettingsFile=System.IO.Path.ChangeExtension(report,"settings.json"); File.WriteAllText(SettingsFile,"{\"view\":\"week\"}",Encoding.UTF8);
         var data=Json.Deserialize<D>(File.ReadAllText(fixture,Encoding.UTF8));
-        var window=new CalendarWindow("",false); window.anchor=window.selected=new DateTime(2026,11,3); window.SetModel(data);
+        var window=new CalendarWindow("",false); window.anchor=window.selected=new DateTime(2026,11,3); window.SetModel(data); window.UpdateTests();
         Check(S(window.State(),"view")=="month","Legacy weekly preference was not migrated to the month calendar");
         window.todoPanel.ApplyData(new WeekData {
             Goals=new List<Goal> { new Goal { Id="study",Title="연구" },new Goal { Id="life",Title="생활" },new Goal { Id="empty",Title="빈 카테고리" } },
